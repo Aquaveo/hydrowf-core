@@ -4,6 +4,7 @@
     name = runtime.submit(render(pipeline, legos, inputs))
     runtime.status(name)      # RunStatus(phase="Running", steps={"preprocess": "Running"}, ...)
     runtime.outputs(name)     # {"run": "s3://my-bucket/<name>/<pod>/ngen-run.tgz"} once the step succeeded
+    runtime.step_outputs(name)   # {"run/ngen_run": "s3://..."}: every step's outputs, intermediate ones too
     runtime.list("ngiab-simulation")   # [RunStatus, ...] of that pipeline's runs (all pipelines without it)
     runtime.delete(name)
 
@@ -21,7 +22,7 @@ from hera.exceptions import InternalServerError
 from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
-from hydrowf_core.adapters.argo import check_labels
+from hydrowf_core.adapters.argo import check_labels, k8s_name
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -39,9 +40,14 @@ class RunStatus:
     finished_at: datetime | None = None
     progress: str = ""                    # "<done>/<total>" of the planned steps, e.g. "2/3"
     labels: dict[str, str] = field(default_factory=dict)   # the workflow's labels, render()'s and the caller's
-    # pipeline output -> the data lego it was written as, "id@version" (render()'s hydrowf/formats); {} for
+    # pipeline output -> the datatype it was written as, "id@version" (render()'s hydrowf/formats); {} for
     # runs rendered before formats
     formats: dict[str, str] = field(default_factory=dict)
+    # "<step>/<output>" -> the datatype it was written as, for every step output (hydrowf/step-formats); {}
+    # for runs rendered before it
+    step_formats: dict[str, str] = field(default_factory=dict)
+    # the "<step>/<output>" outputs kept past the run (hydrowf/keep); None for runs rendered before it
+    keep: list[str] | None = None
     # step -> the keys it reads in place (render()'s hydrowf/reads): what a step's read keys may cover
     reads: dict[str, list[str]] = field(default_factory=dict)
     uid: str = ""                         # the Workflow object's uid (its step pods' controlling owner)
@@ -125,6 +131,25 @@ class ArgoRuntime:
                 found[output] = f"s3://{self.bucket}/{match.s3.key}"
         return found
 
+    def step_outputs(self, name: str) -> dict[str, str]:
+        """"<step>/<output>" -> s3://<bucket>/<key>, for every step output the run recorded (render()'s
+        hydrowf/step-formats) whose step has succeeded: pipeline outputs and intermediate ones. {} for a run
+        rendered before step-formats. An output collected since (an intermediate one nobody kept, once the
+        run completed) is listed all the same: Argo keeps the key, not whether the object is still there."""
+        wf = self._get(name)
+        wanted = step_formats_of(wf.metadata.annotations or {})
+        pods = {n.display_name: n for n in ((wf.status and wf.status.nodes) or {}).values()
+                if n.type == "Pod" and n.phase == "Succeeded"}
+        found: dict[str, str] = {}
+        for ref in wanted:
+            step, output = ref.split("/", 1)
+            node = pods.get(step)
+            artifacts = (node.outputs.artifacts or []) if node and node.outputs else []
+            match = next((a for a in artifacts if a.name == k8s_name(output) and a.s3 and a.s3.key), None)
+            if match:
+                found[ref] = f"s3://{self.bucket}/{match.s3.key}"
+        return found
+
 
 def time(t: m.Time | None) -> datetime | None:
     return t.root if t is not None else None
@@ -200,6 +225,27 @@ def formats_of(annotations: dict[str, str]) -> dict[str, str]:
     return found
 
 
+def step_formats_of(annotations: dict[str, str]) -> dict[str, str]:
+    """The hydrowf/step-formats annotation as {"<step>/<output>": "id@version"}; {} when it is missing or
+    isn't that shape, like formats_of."""
+    found = formats_of({"hydrowf/formats": annotations.get("hydrowf/step-formats", "{}")})
+    return found if all(k.count("/") == 1 for k in found) else {}
+
+
+def keep_of(annotations: dict[str, str]) -> list[str] | None:
+    """The hydrowf/keep annotation as ["<step>/<output>", ...]; None when it is missing (a run rendered
+    before keep) or isn't that shape."""
+    if "hydrowf/keep" not in annotations:
+        return None
+    try:
+        found = json.loads(annotations["hydrowf/keep"])
+    except ValueError:
+        return None
+    if not isinstance(found, list) or not all(isinstance(k, str) and k.count("/") == 1 for k in found):
+        return None
+    return found
+
+
 def step_pods(workflow: str, nodes: list) -> dict[str, tuple[str, str]]:
     """Step -> (pod name, phase) for the Pod nodes of `workflow`, by Argo's pod naming v2 (its default):
     <workflow>-<template>-<the node id after "<workflow>-">. Argo names a retry's or loop's pod nodes eval(0),
@@ -225,6 +271,7 @@ def run_status(wf: m.Workflow) -> RunStatus:
     labels = dict(meta.labels or {})
     common = dict(pipeline=labels.get("hydrowf/pipeline", ""), labels=labels, created_at=time(meta.creation_timestamp),
                   formats=formats_of(meta.annotations or {}), reads=reads_of(meta.annotations or {}),
+                  step_formats=step_formats_of(meta.annotations or {}), keep=keep_of(meta.annotations or {}),
                   uid=meta.uid or "")
     if status is None:                                   # the controller hasn't picked it up yet
         return RunStatus(meta.name, "Pending", **common)
