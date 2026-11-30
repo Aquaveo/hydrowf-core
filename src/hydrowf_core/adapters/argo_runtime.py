@@ -152,7 +152,7 @@ def output_key(key: object, run: str, step: str, artifact: str) -> bool:
     folder = key.endswith("/")                 # a directory output: the folder itself, "/" and all
     if parts[0] == "users":
         return parts[2:6] == ["runs", run, step, artifact] and (len(parts) >= 7 or len(parts) == 6 and folder)
-    return len(parts) >= 3 and parts[0] == run and (
+    return len(parts) >= 3 and parts[0] == run and run != "platform" and (
         parts[2] == artifact and (len(parts) >= 4 or folder) or parts[2] == f"{artifact}.tgz" and len(parts) == 3)
 
 

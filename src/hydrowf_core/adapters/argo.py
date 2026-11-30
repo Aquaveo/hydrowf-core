@@ -571,6 +571,8 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
     Deleting the workflow deletes its output artifacts and archived logs too (artifactGC). With
     `keep_days`, Argo deletes the workflow, and so its outputs, that many days after it finishes.
     """
+    if name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/")):
+        raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {name}/")
     if owner is not None:
         if not isinstance(owner, str) or not OWNER.fullmatch(owner) or owner in (".", ".."):
             raise ValueError(f"owner {owner!r}: one plain key part (A-Z a-z 0-9 . _ -)")
@@ -582,8 +584,6 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
             raise ValueError(f"an owner's run name {name!r}: a DNS label (a-z 0-9 -, at most 63)") from None
     elif list(keep):
         raise ValueError("keep needs an owner: what is never collected must be in the owner's space")
-    elif name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/")):
-        raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {name}/")
     if keep_days is not None and (isinstance(keep_days, bool) or not isinstance(keep_days, int)
                                   or not 1 <= keep_days <= MAX_KEEP_DAYS):
         raise ValueError(f"keep_days={keep_days!r}: a whole number of days, 1 to {MAX_KEEP_DAYS}")

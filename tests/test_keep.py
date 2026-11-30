@@ -65,6 +65,18 @@ def test_an_owners_run_name_is_a_dns_label(name):
         owned(name=name)
 
 
+@pytest.mark.parametrize("name", ["platform", "users"])
+def test_an_owners_run_isnt_named_after_a_hosted_prefix_either(name):
+    with pytest.raises(ValueError, match=f"can't be named '{name}'"):
+        owned(name=name)
+
+
+def test_a_run_named_platform_reads_no_keys_under_platform():
+    wf = tampered("preprocess", "platform/pod/ngen-run.tgz")
+    wf["metadata"]["name"] = "platform"
+    assert runtime(wf).step_outputs("x") == {}
+
+
 def test_an_owner_has_a_length_limit():
     with pytest.raises(ValueError, match="one plain key part"):
         owned(owner="u" * 129)
