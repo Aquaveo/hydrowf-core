@@ -1,15 +1,17 @@
 """hydrowf lego models (design sketch, pydantic v2).
 
-Two lego types live in one registry:
+Four kinds of lego live in one registry:
 - ToolLego: compute (image + args + typed ports)
-- DataLego: a dataset (external read-only, managed by the platform, or a run output)
+- DatatypeLego: the shape of some data (how every copy is stored); what tool ports name
+- DataLego: one copy of a datatype, at one place (our bucket, someone else's URL, Iceberg tables)
+- Pipeline: steps of tools wired together
 
-A Port of type file/directory names the DataLego id it carries, so the canvas only connects
-matching ports. Storage specs are generic (iceberg / stac / external): the platform knows kinds
-of data, never domains.
+A Port of type file/directory/dataset names the datatype it carries, so the canvas only connects
+matching ports, and a data lego fits a port when its `type` is that datatype. Storage specs are generic
+(iceberg / stac / external): the platform knows kinds of data, never domains.
 
-Not modelled here on purpose: who may create what (backend authorization, hydrowf-registry: the
-tool-authors group creates managed data and deploys tools; anyone signed in may add external data).
+Not modelled here on purpose: who may create what (backend authorization, hydrowf-registry: by where a
+data lego's bytes are; tools by the tool-authors group).
 
 """
 from __future__ import annotations
@@ -22,7 +24,8 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Union
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
+                      model_validator)
 from pydantic_core import SchemaError
 
 LegoId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.\-]*$", max_length=63)]
@@ -46,6 +49,15 @@ class LegoBase(Strict):
     description: Annotated[str, Field(max_length=10_000)] = ""
     owner: str = ""                       # set by the backend from the Keycloak user, never by the form
     visibility: Visibility = Visibility.OWNER
+
+
+class LegoRef(Strict):
+    """A pinned reference to a registered lego: pipelines never float to 'latest'."""
+    id: LegoId
+    version: SemVer
+
+    def key(self) -> tuple[str, str]:
+        return (self.id, self.version)
 
 
 # ------------------------------------------------------------------ data legos
@@ -140,31 +152,56 @@ class TableSpec(Strict):
 
 
 class IcebergStorage(Strict):
+    """Tables: their schemas. Where each table is, is the data lego's (DataLego.tables)."""
     driver: Literal["iceberg"]
     tables: dict[str, TableSpec]
 
 
-MANAGED_PREFIX = "managed/"
 PLAIN_KEY = re.compile(r"[A-Za-z0-9._/-]+")   # no {{ }} (Argo expands them in keys), no spaces or escapes
+PLATFORM_PREFIX = "platform/"           # platform/<id>/<version>/...: the platform's data (tool-authors)
+USERS_PREFIX = "users/"                 # users/<sub>/...: everything of one user (runs/, data/, uploads/)
 
 
-def managed_key(key: str | None) -> str | None:
-    """`key` if it is a plain key under managed/ with no empty, `.` or `..` part."""
+def k8s_name(name: str) -> str:
+    """A port or step name as Kubernetes and the artifact keys spell it (my_out: my-out): an output's folder in
+    a run's keys, and its Argo artifact name."""
+    return name.replace("_", "-")
+
+
+def plain_key_parts(key: str) -> list[str] | None:
+    """The parts of `key` if it is a plain key (A-Z a-z 0-9 . _ / -) with no empty, `.` or `..` part; a
+    trailing "/" (a folder) is allowed. None otherwise."""
+    parts = key.removesuffix("/").split("/")
+    if not PLAIN_KEY.fullmatch(key) or any(part in ("", ".", "..") for part in parts):
+        return None
+    return parts
+
+
+def hosted_key(key: str | None) -> str | None:
+    """`key` if it is a plain key where hosted data may live: platform/<id>/<version>/<something> or
+    users/<sub>/data/<id>/<version>/<something> (sealed uploads) or users/<sub>/runs/<job>/<step>/<something>
+    (a job's output). Never users/<sub>/uploads/ (an upload in progress) or anywhere else. Which id, version
+    and user it must name is the data lego's check (DataLego) and the registry's (whose `sub`)."""
     if key is None:
         return None
-    parts = key.removesuffix("/").split("/")
-    if not key.startswith(MANAGED_PREFIX) or not PLAIN_KEY.fullmatch(key) or len(parts) < 2 \
-            or any(part in ("", ".", "..") for part in parts):
-        raise ValueError(f"location {key!r}: a key under {MANAGED_PREFIX} (A-Z a-z 0-9 . _ / - only, "
-                         "with no empty, . or .. part)")
-    return key
+    parts = plain_key_parts(key)
+    shape = ("platform/<id>/<version>/…, users/<sub>/data/<id>/<version>/… or users/<sub>/runs/<job>/<step>/… "
+             "(A-Z a-z 0-9 . _ / - only, no empty, . or .. part)")
+    if parts is None:
+        raise ValueError(f"location {key!r}: a plain key under {shape}")
+    if parts[0] == PLATFORM_PREFIX.rstrip("/") and len(parts) >= 4:
+        return key
+    if parts[0] == USERS_PREFIX.rstrip("/") and len(parts) >= 6 and parts[2] in ("data", "runs"):
+        return key
+    raise ValueError(f"location {key!r}: under {shape}")
 
 
 class StacStorage(Strict):
+    """Files in our bucket (or a job's output files): how every copy of this datatype is stored."""
     driver: Literal["stac"]
     format: Literal["cog", "zarr", "geoparquet", "parquet", "netcdf", "other"]
     extensions: list[str] = []            # STAC extensions, e.g. raster, projection, datacube
-    # How a job's outputs of this data are stored: as files ("none": each file its own object, so STAC,
+    # How a job's outputs of this datatype are stored: as files ("none": each file its own object, so STAC,
     # maps and readers reach them), or packed into one .tgz ("tgz": working data nobody browses). Files
     # keep no empty directories, file modes or symlinks: a working folder that needs them is "tgz". With
     # "none", a tool must write what its port says (a file for `file`, a directory for `directory`): a
@@ -172,9 +209,6 @@ class StacStorage(Strict):
     archive: Literal["none", "tgz"] = "none"
     item_from: str | None = "manifest.json"   # per-file metadata the producing tool writes
     properties: dict[str, str] = {}       # STAC property -> manifest / run field
-    # managed data only: where the platform keeps it in the artifact bucket, a key under managed/ (a file,
-    # or a folder ending in "/"). Job outputs live under <workflow name>/, so no job writes there.
-    location: Annotated[str | None, Field(max_length=1024), AfterValidator(managed_key)] = None
 
 
 URL_SYNTAX = re.compile(r"[{}$\s\x00-\x1f\x7f-\x9f]")   # Argo's {{ }}, Kubernetes' $(VAR), spaces, controls
@@ -219,31 +253,105 @@ def public_host(url: str) -> str:
 
 
 class ExternalStorage(Strict):
+    """Someone else's public data, read in place by the tool from the data lego's `url`."""
     driver: Literal["external"]
-    url: Annotated[str, Field(pattern=r"^(s3|https)://", max_length=2048), AfterValidator(plain_url),
-                   AfterValidator(public_host)]
     format: Literal["zarr", "netcdf", "parquet", "cog", "api", "other"]
     access: Literal["anonymous"] = "anonymous"              # v1: no stored credentials
 
 
 Storage = Annotated[Union[IcebergStorage, StacStorage, ExternalStorage], Field(discriminator="driver")]
+ExternalUrl = Annotated[str, Field(pattern=r"^(s3|https)://", max_length=2048), AfterValidator(plain_url),
+                        AfterValidator(public_host)]
+TableName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*$", max_length=255)]
+
+
+class DatatypeLego(LegoBase):
+    """The shape of some data: what every copy looks like and how it is stored. Tool ports name datatypes
+    (Port.data, Port.formats), so one tool runs on any copy. A datatype has no bytes; its copies are data
+    legos (DataLego.type) and the outputs of runs."""
+    kind: Literal["datatype"] = "datatype"
+    storage: Storage
+
+
+class Extent(Strict):
+    """Where and when data is, for data whose bytes don't say (external data, an upload without a manifest):
+    WGS84 lon/lat, west <= east and south <= north; the period is both ends or neither."""
+    bbox: tuple[float, float, float, float] | None = None
+    start_datetime: AwareDatetime | None = None
+    end_datetime: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def check_extent(self) -> Extent:
+        if self.bbox is not None:
+            west, south, east, north = self.bbox
+            if not (-180 <= west <= east <= 180 and -90 <= south <= north <= 90):
+                raise ValueError(f"bbox {list(self.bbox)}: WGS84 [west, south, east, north], west <= east, "
+                                 "south <= north")
+        if (self.start_datetime is None) != (self.end_datetime is None):
+            raise ValueError("start_datetime and end_datetime go together")
+        if self.start_datetime is not None and self.start_datetime > self.end_datetime:
+            raise ValueError("start_datetime is after end_datetime")
+        return self
+
+
+JobName = Annotated[str, Field(pattern=r"^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")]   # a workflow (DNS) name
+
+
+class ProducedBy(Strict):
+    """The job step that wrote a data lego's bytes. Set by the service that ran the job, never by a client
+    (the registry takes it only from hydrowf-ogc). `key` is the step's memo key, when it has one."""
+    job: JobName
+    pipeline: LegoRef
+    step: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # a StepName
+    output: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]               # the tool's output port
+    key: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None        # sha256
 
 
 class DataLego(LegoBase):
+    """One copy of a datatype (`type`), at one place: exactly one of `location` (our bucket), `url` (someone
+    else's public URL) or `tables` (Iceberg). Which one must match the datatype's driver: a check across
+    legos (registry.check), since it needs the datatype."""
     kind: Literal["data"] = "data"
-    data_kind: Literal["external", "managed", "output"]
-    storage: Storage
+    type: LegoRef                         # the datatype this is a copy of
+    location: Annotated[str | None, Field(max_length=1024), AfterValidator(hosted_key)] = None
+    url: ExternalUrl | None = None
+    tables: Annotated[dict[TableName, TableName], Field(max_length=64)] | None = None   # table -> where it is
+    extent: Extent | None = None
+    produced_by: ProducedBy | None = None
 
     @model_validator(mode="after")
-    def external_means_external_storage(self) -> DataLego:
-        if (self.data_kind == "external") != isinstance(self.storage, ExternalStorage):
-            raise ValueError("data_kind 'external' goes with driver 'external', and only with it")
-        if isinstance(self.storage, StacStorage):
-            if self.data_kind == "managed" and self.storage.location is None:
-                raise ValueError("managed STAC data needs a `location` (where the platform keeps it)")
-            if self.data_kind == "output" and self.storage.location is not None:
-                raise ValueError("output data has no `location`: each run writes its own")
+    def check_data(self) -> DataLego:
+        places = [name for name in ("location", "url", "tables") if getattr(self, name) is not None]
+        if len(places) != 1:
+            raise ValueError(f"data {self.id}: exactly one of location, url or tables "
+                             f"({', '.join(places) or 'none'} given)")
+        if self.type.id == self.id:
+            raise ValueError(f"data {self.id}: its type is a datatype, not itself")
+        if self.location is not None:
+            self._check_location(self.location.removesuffix("/").split("/"))
+        elif self.produced_by is not None:
+            raise ValueError(f"data {self.id}: produced_by goes with a job's output location")
         return self
+
+    def _check_location(self, parts: list[str]) -> None:
+        """The location names this lego (platform/<id>/<version>/, users/<sub>/data/<id>/<version>/) or the
+        job step `produced_by` names (users/<sub>/runs/<job>/<step>/<output>)."""
+        if parts[0] == "platform" and parts[1:3] != [self.id, self.version]:
+            raise ValueError(f"location {self.location!r}: platform data lives under "
+                             f"platform/{self.id}/{self.version}/")
+        if parts[0] == "users" and parts[2] == "data" and parts[3:5] != [self.id, self.version]:
+            raise ValueError(f"location {self.location!r}: uploaded data lives under "
+                             f"users/<sub>/data/{self.id}/{self.version}/")
+        produced = self.produced_by
+        if parts[0] == "users" and parts[2] == "runs":
+            if produced and (parts[3] != produced.job or parts[4] != produced.step
+                             or parts[5] != k8s_name(produced.output)):
+                raise ValueError(f"location {self.location!r}: produced_by names job {produced.job}, step "
+                                 f"{produced.step}, output {produced.output}, so the location is under "
+                                 f"users/<sub>/runs/{produced.job}/{produced.step}/{k8s_name(produced.output)}/")
+        elif produced:
+            raise ValueError(f"data {self.id}: produced_by goes with a job's output location "
+                             "(users/<sub>/runs/<job>/<step>/<output>)")
 
 
 # ------------------------------------------------------------------ tool legos
@@ -337,8 +445,8 @@ class Port(Strict):
     """
     name: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]
     type: Literal["string", "int", "float", "boolean", "enum", "file", "directory", "dataset"]
-    data: LegoId | None = None            # file/directory/dataset: the DataLego id this port carries
-    # file/directory outputs that can be written in several formats: the data legos, the first is the
+    data: LegoId | None = None            # file/directory/dataset: the datatype this port carries
+    # file/directory outputs that can be written in several formats: the datatypes, the first is the
     # default. Instead of `data`. A pipeline step picks one (Step.formats); the tool reads the choice
     # from {<name>_format}.
     formats: Annotated[list[LegoId], Field(max_length=32)] = []
@@ -354,7 +462,7 @@ class Port(Strict):
 
     @property
     def choices(self) -> list[str]:
-        """The data legos this port can carry: its formats, or its one `data` (none for scalars)."""
+        """The datatypes this port can carry: its formats, or its one `data` (none for scalars)."""
         return list(self.formats) or ([self.data] if self.data else [])
 
     @model_validator(mode="after")
@@ -509,15 +617,6 @@ class ToolLego(LegoBase):
 
 # ------------------------------------------------------------------ pipelines
 
-class LegoRef(Strict):
-    """A pinned reference to a registered lego: pipelines never float to 'latest'."""
-    id: LegoId
-    version: SemVer
-
-    def key(self) -> tuple[str, str]:
-        return (self.id, self.version)
-
-
 # Where a step input gets its value. Exactly one of these shapes (extra="forbid" keeps them apart).
 class Value(Strict):
     value: str | int | float | bool       # a constant, fixed in the pipeline
@@ -533,7 +632,7 @@ class Link(Strict):
 
 
 class DataSource(Strict):
-    data: LegoRef                         # a registered data lego (external or managed)
+    data: LegoRef                         # a registered data lego (a copy of the port's datatype)
 
 
 Source = Union[Value, PipelineInput, Link, DataSource]
@@ -558,7 +657,7 @@ def semver(version: str) -> tuple[int, ...]:
 
 
 def chosen_format(step: Step, port: Port) -> str | None:
-    """The data lego `step` writes to its tool's output `port`: the step's choice, else the first format."""
+    """The datatype `step` writes to its tool's output `port`: the step's choice, else the first format."""
     return step.formats.get(port.name) or next(iter(port.choices), None)
 
 
@@ -606,5 +705,5 @@ class Pipeline(LegoBase):
             raise ValueError(f"steps form a cycle: {' -> '.join(err.args[1])}") from None
 
 
-Lego = Annotated[Union[ToolLego, DataLego, Pipeline], Field(discriminator="kind")]
+Lego = Annotated[Union[ToolLego, DatatypeLego, DataLego, Pipeline], Field(discriminator="kind")]
 LEGOS = TypeAdapter(list[Lego])

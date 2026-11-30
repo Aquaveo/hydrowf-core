@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources
-from hydrowf_core.models import LEGOS, DataLego, Pipeline, ToolLego
+from hydrowf_core.models import LEGOS, DatatypeLego, Pipeline, ToolLego
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LEGO_LIST = LEGOS.validate_python(yaml.safe_load((FIXTURES / "legos.yaml").read_text()))
@@ -215,7 +215,7 @@ def with_archive(data_id, archive, version=None):
     """The fixture legos with `data_id`'s storage set to `archive` (as a new version when given)."""
     changed = []
     for lego in LEGO_LIST:
-        if isinstance(lego, DataLego) and lego.id == data_id:
+        if isinstance(lego, DatatypeLego) and lego.id == data_id:
             storage = lego.storage.model_copy(update={"archive": archive})
             new = lego.model_copy(update={"storage": storage, **({"version": version} if version else {})})
             changed += [lego, new] if version else [new]
@@ -249,7 +249,7 @@ def test_the_latest_version_of_a_data_lego_decides():
 
 def test_archive_is_none_or_tgz():
     with pytest.raises(ValueError, match="none|tgz"):
-        LEGOS.validate_python([{"kind": "data", "id": "d", "version": "1.0.0", "title": "d", "data_kind": "output",
+        LEGOS.validate_python([{"kind": "datatype", "id": "d", "version": "1.0.0", "title": "d",
                                 "storage": {"driver": "stac", "format": "other", "archive": "zip"}}])
 
 

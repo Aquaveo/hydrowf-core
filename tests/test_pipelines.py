@@ -73,7 +73,7 @@ def test_cycles_are_rejected(change):
      "subset.region is file of hydrofabric-gpkg, the port wants string"),
     (lambda p: step(p, "preprocess")["inputs"].update(
         hydrofabric={"data": {"id": "hydrofabric-v2.2", "version": "1.0.0"}}),
-     "data lego hydrofabric-v2.2 doesn't fit a port of hydrofabric-gpkg"),
+     "data hydrofabric-v2.2 is hydrofabric, the port wants hydrofabric-gpkg"),
     (lambda p: p["outputs"].update(run={"step": "preprocess", "output": "nope"}), "has no output 'nope'"),
 ])
 def test_registry_check_reports_mismatches(change, message):
@@ -83,11 +83,11 @@ def test_registry_check_reports_mismatches(change, message):
     assert len(problems) == 1 and message in problems[0], problems
 
 
-def test_unknown_data_lego_on_a_tool_port_is_reported():
+def test_unknown_datatype_on_a_tool_port_is_reported():
     raw, _ = registry()
     raw = [x for x in raw if x.get("id") != "hydrofabric-graph"]
     assert check(LEGOS.validate_python(raw)) == [
-        "tool ngiab-preprocess@4.9.5: port hydrofabric_graph: unknown data lego 'hydrofabric-graph'"]
+        "tool ngiab-preprocess@4.9.5: port hydrofabric_graph: 'hydrofabric-graph' is not a registered datatype"]
 
 
 def test_a_pipeline_default_must_fit_the_pattern_of_the_tool_port_it_feeds():

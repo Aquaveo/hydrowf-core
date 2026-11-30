@@ -12,7 +12,7 @@ from hydrowf_core.registry import check
 
 
 def data(id, archive="none", version="1.0.0", title=None):
-    return {"kind": "data", "id": id, "version": version, "title": title or id, "data_kind": "output",
+    return {"kind": "datatype", "id": id, "version": version, "title": title or id,
             "storage": {"driver": "stac", "format": "other", "archive": archive}}
 
 
@@ -157,9 +157,9 @@ def test_a_one_format_output_offers_no_choice():
                                "model-run has one format, 'native'"]
 
 
-def test_every_format_must_be_a_registered_data_lego():
+def test_every_format_must_be_a_registered_datatype():
     found = legos(extra=[tool("t", outputs=[output(formats=["cng", "ghost"])], args=["{out_format}"])])
-    assert check(found) == ["tool t@0.1.0: port out: unknown data lego 'ghost'"]
+    assert check(found) == ["tool t@0.1.0: port out: 'ghost' is not a registered datatype"]
 
 
 # ---- rendering
@@ -232,7 +232,7 @@ def test_an_output_whose_tool_or_data_is_unknown_is_left_out_of_the_annotation()
 
 
 def test_the_annotation_and_the_archive_come_from_the_same_version():
-    newest = {"kind": "data", "id": "teehr", "version": "2.0.0", "title": "t", "data_kind": "managed",
+    newest = {"kind": "datatype", "id": "teehr", "version": "2.0.0", "title": "t",
               "storage": {"driver": "iceberg", "tables": {}}}
     found = legos(extra=[newest])
     assert output_formats(pipeline_of(found), found)["series"] == "teehr@2.0.0"

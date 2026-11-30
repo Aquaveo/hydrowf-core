@@ -1,0 +1,585 @@
+# User data: datatypes, one space per user, kept outputs, uploads, public data and its catalog
+
+Status: draft for review (2026-11-30). Builds on [formats-and-data-inputs.md](formats-and-data-inputs.md)
+(data legos as inputs, STAC Items from manifests, Part D's read keys). The Iceberg driver is out of scope.
+
+## 0. Three levels
+
+This document moves between three levels; the word "type" is used only for the relation in level 2.
+
+```
+LEVEL 1  code: pydantic classes in hydrowf-core       ToolLego  DatatypeLego  DataLego  Pipeline
+              "what a lego may say"                    (models/lego.py)
+LEVEL 2  legos: objects of those classes, written      ngiab-run@2.1.0   ngen-run@1.0.0 ◄─type── my-basin-run@1.0.0
+              as YAML (legos.yaml) or JSON (registry)
+LEVEL 3  bytes in S3                                   users/<sub>/runs/<job>/run/ngen-run/ngen-run.tgz
+```
+
+A lego is written as text and validated into a level-1 object wherever it is read (the seed, the
+registry's `Store.add`, /ogc's `usable_legos`). A datatype lego and a data lego are both level-2 objects;
+a data lego's `type` points at a datatype lego, the way a row's foreign key points at a row of a lookup
+table.
+
+## 1. Goals
+
+1. **Datatypes and data are separate legos.** A datatype is the shape of some data; a data lego is one
+   copy of it, at a place. Tool ports name datatypes, so one tool runs on any copy (2).
+2. **One space per user, 50 GB.** Everything a user stores counts toward it: their jobs' outputs, the
+   outputs they keep, the data they upload.
+3. **A user chooses at run time which step outputs to keep**, pipeline outputs or intermediate ones. Kept
+   outputs outlive the job; the rest go (2.5).
+4. **A user can upload data** and publish it as a data lego.
+5. **A user can make their data public. Everyone can discover, read and use public data**, through a STAC
+   catalog that a STAC Browser shows, and in their own pipelines.
+6. **An owner can delete their data.** Public data is withdrawn, not silently broken.
+
+Non-goals: evicting a user's old jobs when they are over quota (#24372; this work refuses new data
+instead, 6.3); group sharing; private external sources (stored credentials); Iceberg reads at run time;
+the studio's forms and buttons (they follow this work).
+
+## 2. Datatypes and data
+
+### 2.1 Why two kinds
+
+A tool port names the data it carries by data lego id (`Port.data`, models/lego.py), and the check is by
+id (`registry/validate.py` `data_source_problem`: `port.data != data.id`). Today one `DataLego` plays two
+parts:
+
+- **a shape**: `ngen-run` has no location; it says what an NGIAB run folder is (one `.tgz`), and each run
+  writes its own copy;
+- **a copy**: `hydrofabric-v2.2` is the shape its ports name *and* the one copy the platform hosts.
+
+So a port that names `hydrofabric-v2.2` takes that one copy only: a second hydrofabric would need new
+versions of every tool that reads it, and a user's kept NGIAB run can't fit `ngiab-run`'s port under a
+name of its own. The same split exists everywhere else in the platform (a tool and a job's step, a
+pipeline and a job); data is the one place where the definition and the thing were one lego.
+
+Two kinds of lego, like a model and its instances:
+
+| | `kind: datatype` | `kind: data` |
+|---|---|---|
+| is | the shape: what every copy looks like | one copy, at one place |
+| holds | driver, format, archive, STAC hints (`item_from`, `extensions`, `properties`), Iceberg table schemas | `type` (required), where its bytes are, `extent`, `produced_by` |
+| named by | tool ports (`Port.data`, `Port.formats`) | pipeline step sources (`{data: {id, version}}`), `s3://` inputs |
+| has bytes | never | always |
+
+### 2.2 The models (hydrowf-core `models/lego.py`)
+
+```yaml
+- kind: datatype                          # the shape
+  id: ngen-run
+  version: 1.0.0
+  title: NGIAB run folder
+  storage: {driver: stac, format: other, archive: tgz}
+
+- kind: data                              # a copy we host
+  id: my-basin-run                        # its own name, owned by its publisher
+  version: 1.0.0
+  type: {id: ngen-run, version: 1.0.0}
+  visibility: public
+  location: users/<sub>/runs/<job>/run/ngen-run/ngen-run.tgz
+  produced_by: {job: <job id>, pipeline: {id: ngiab-simulation, version: 0.2.0},
+                step: run, output: ngen_run, key: <memo key>}
+
+- kind: datatype
+  id: nwm-retrospective-forcing
+  version: 1.0.0
+  storage: {driver: external, format: zarr}
+
+- kind: data                              # a copy someone else hosts
+  id: nwm-retrospective-3.0-forcing
+  version: 1.0.0
+  type: {id: nwm-retrospective-forcing, version: 1.0.0}
+  url: "s3://noaa-nwm-retrospective-3-0-pds/..."
+  extent: {bbox: [-125, 24, -66, 50], start_datetime: 1979-02-01T00:00:00Z, end_datetime: 2023-01-31T23:00:00Z}
+```
+
+```python
+class DatatypeLego(LegoBase):
+    kind: Literal["datatype"] = "datatype"
+    storage: StacShape | IcebergShape | ExternalShape     # discriminated by driver; no location, no url
+
+class DataLego(LegoBase):
+    kind: Literal["data"] = "data"
+    type: LegoRef                         # required: the datatype it is a copy of
+    location: HostedKey | None = None     # in our bucket: platform/… or users/<sub>/… (3)
+    url: ExternalUrl | None = None        # someone else's public URL (plain_url, public_host, as today)
+    tables: dict[str, str] | None = None  # Iceberg: where each table of the schema is (shape only, this work)
+    extent: Extent | None = None          # 7.3
+    produced_by: ProducedBy | None = None # 6.1
+```
+
+- `DataLego`: exactly one of `location`, `url`, `tables`. Which one must match the datatype's driver
+  (`stac`: `location`, `external`: `url`, `iceberg`: `tables`); that is a cross-lego check (`check`), since
+  it needs the datatype.
+- `type` names a datatype lego the publisher may use; a public data lego's datatype is public.
+- `produced_by` only with a `location` that is a job's output (6.1).
+- The fields are named `type` and `produced_by` (decided 2026-11-30). `Port.type` (`file`, `directory`,
+  `dataset`) is a different model; the docstrings say which is which.
+
+What moves out of today's `DataLego`:
+
+| Today on `DataLego` | Goes to |
+|---|---|
+| `storage.driver`, `format`, `archive`, `extensions`, `item_from`, `properties` | `DatatypeLego.storage` |
+| Iceberg `tables` (`TableSpec`, the schema) | `DatatypeLego.storage` |
+| `storage.location` | `DataLego.location` |
+| external `storage.url` (and `access`, still anonymous only) | `DataLego.url` |
+| `data_kind` | gone (2.4) |
+
+### 2.3 Checks
+
+- **The port check** is one comparison: `port.data == data.type.id`. A port names a datatype by id; the
+  data lego pins the datatype's version in `type`.
+- `Port.data` and `Port.formats` name datatype legos (`check`: "tool X: port Y names Z, which is not a
+  registered datatype").
+- `managed_problem` / `data_source_problem` (`validate.py`) read the shape from the datatype and the
+  place from the data lego: a `stac` copy feeds a `file`/`directory` port (staged) or a `dataset` port
+  (read in place); an `external` copy feeds a `dataset` port of a `network: true` tool; Iceberg is
+  refused at run time, as today.
+
+### 2.4 `data_kind` goes
+
+`data_kind` (`external`, `managed`, `output`) described a point of view, not the data: whether data is an
+input or an output depends on the step (ports say that), "managed" data is an output someone kept, and
+whether it is external is what its datatype's driver says. With the two kinds:
+
+| `data_kind` was | Now |
+|---|---|
+| `output` | a datatype |
+| `managed` | a data lego with a `location` (or `tables`) |
+| `external` | a data lego with a `url` |
+
+### 2.5 Lifetimes
+
+| What | Goes when |
+|---|---|
+| an intermediate step output not kept | the job completes (Argo artifact GC `OnWorkflowCompletion` on that artifact) |
+| a pipeline output not kept | the job is dismissed or reaches its TTL (30 days), as today |
+| a kept output | its owner deletes it (6.4); never with the job (artifact GC `Never` on that artifact) |
+| an upload, sealed | its owner deletes it |
+| an upload in progress | it is sealed, or after 1 day (a lifecycle rule) |
+
+All of it counts toward the owner's 50 GB while it exists.
+
+### 2.6 Compatibility
+
+Legos stored as today's `kind: data` with `data_kind` and `storage` don't validate against the new
+models. Nothing is stored beyond kind, so:
+
+- `legos.yaml` (hydrowf-ogc) is rewritten: the output-only data legos (`ngen-run`, `ngen-cng`,
+  `hydrofabric-gpkg`, `hydrofabric-graph`, `fim.depth-grids`, `teehr-timeseries`, `teehr-metrics`,
+  `teehr.secondary-timeseries`) become datatypes; `hydrofabric-v2.2` and `nwm-retrospective-3.0-forcing`
+  each become a datatype and a data lego; tools whose ports named those two get new versions;
+- kind's registry database is created again and seeded;
+- after EKS, a change like this needs a migration of stored rows.
+
+## 3. The bucket
+
+```
+<bucket>/
+├── platform/<id>/<version>/<seal id>/…        platform data (tool-authors)
+└── users/<sub>/                               everything of one user: one prefix, one quota sum
+    ├── runs/<job>/<step>/<output>/…           job outputs (a .tgz output: …/<output>/<output>.tgz)
+    ├── data/<id>/<version>/<seal id>/…        uploaded data, once sealed
+    └── uploads/<upload id>/…                  an upload in progress
+```
+
+The top level says who owns it; the next says what it is.
+
+- **Jobs write only under `users/<sub>/runs/`.** `render` sets every output artifact's key (today only
+  `archive: none` outputs get one, `argo.py` `output_artifact`; a `.tgz` output takes Argo's default key
+  at the bucket root). Nothing a job writes can land in `platform/` or in another user's space, so the
+  workflow-name guard (`argo.py` refuses `managed`) goes.
+- **Step names, not pod names**, in keys. A retried step writes the same keys again; only a succeeded
+  attempt's outputs are read (`ArgoRuntime.outputs` reads succeeded Pod nodes).
+- **`<id>/<version>`** in a data path says what the bytes are when browsing the bucket. The seal id
+  under it keeps two seals of the same id@version from writing the same keys (the registry takes one).
+- **`managed/` goes.** No stored lego has a location under it; it is only in code and tests (hydrowf-core
+  `models/lego.py` `MANAGED_PREFIX`, `adapters/argo.py`, three test files; hydrowf-ogc
+  `test_credentials.py`, `test_stepkeys.py`).
+- `<sub>` is the Keycloak `sub` (a UUID). One that isn't a plain key part is refused.
+- The upload lifecycle rule: S3 filters take a literal prefix, so on EKS the rule names `users/` and a
+  tag the upload keys must set (`hydrowf-upload=1`). Whether RustFS has lifecycle rules is checked on kind
+  (phase 6).
+
+## 4. Runs
+
+### 4.1 Choosing what to keep
+
+```json
+POST /processes/ngiab-simulation/execution
+{"inputs": {...}, "keep": ["run/ngen_run", "to-cng/cng"]}
+```
+
+- `keep`: `<step>/<output>` names; each must be a file or directory output of a step of the pipeline
+  (400 otherwise). It isn't part of OGC API - Processes' execute body, and pygeoapi passes the manager
+  only `inputs` (as `data_dict`), `outputs` and `subscriber` (pygeoapi `api/processes.py`
+  `execute_process`), so it would be dropped. hydrowf-ogc reads the POST body itself before pygeoapi
+  does (the size cap, `hydrowf_ogc/app.py`): it takes `keep` from there and carries it to the manager the
+  way it carries the caller, in the ContextVar `acting_as` sets (`caller.py`).
+- `render(..., owner=, keep=)`: the artifacts named get `artifactGC: {strategy: Never}`; other
+  intermediate artifacts (outputs that aren't pipeline outputs) get `OnWorkflowCompletion`; pipeline
+  outputs keep the workflow's `OnWorkflowDeletion`.
+- `render` records **every** step output's datatype, `hydrowf/step-formats =
+  {"<step>/<output>": "<datatype id>@<version>"}` (today `hydrowf/formats` covers pipeline outputs only),
+  and the keep list, `hydrowf/keep`.
+
+### 4.2 Publishing a kept output
+
+`POST /jobs/{id}/outputs/{step}/{output}/publish` (token) with `{lego}` (`id`, `version`, `title`,
+`description`, `visibility`, `extent`):
+
+1. `_run(job_id)`: the ownership gate (someone else's job is a 404).
+2. The output was in `hydrowf/keep` and its step succeeded (404 otherwise).
+3. The service builds the rest: `type` from `hydrowf/step-formats`; `location` = the output's key;
+   `produced_by`; `owner`.
+4. POST to the registry with the caller's token and hydrowf-ogc's service token (6.1); its refusals pass
+   through.
+
+No copy: the bytes stay where the step wrote them. Nothing writes there again (the step has finished, and
+no key a user or step holds can write under `users/<sub>/runs/`), so the published version is
+immutable. A kept output may be published once (a second publish of the same location: 409).
+
+## 5. Uploads
+
+1. `POST /data/uploads` (token): a new upload id and STS **write** keys for
+   `users/<sub>/uploads/<upload id>/` only (`PutObject`, multipart, `ListBucket` and `GetObject` there),
+   15 minutes, `Cache-Control: no-store`. Refused (413) when the caller is at their quota.
+2. The client writes with any S3 client: a Zarr store or a folder of Parquet files is many objects.
+3. `POST /data/uploads/{upload id}/seal` (token) with `{lego, file}`:
+   - checks the upload is non-empty and the caller's usage after it is within quota;
+   - builds `location: users/<sub>/data/<id>/<version>/<seal id>/[file]` and `owner`; the client gives
+     `id`, `version`, `title`, `type` (a `stac` datatype), `visibility`, `extent`;
+   - validates it (hydrowf-core), copies server-side (multipart for large objects), publishes to the
+     registry with the caller's token, and deletes the upload;
+   - on any refusal after the copy (registry 403, 409, 422, or unreachable: 503), deletes the copy.
+
+Uploads are copied because their keys can't be revoked: keys issued before the seal could still write for
+up to 15 minutes. The sealed copy is under `data/`, which no key covers.
+
+**Platform data** comes the same way: a caller in `tool-authors` asks for an upload with
+`{"for": "platform"}`; the upload is `users/<sub>/uploads/<upload id>/` as any other, and the seal copies
+it to `platform/<id>/<version>/<seal id>/` instead, owned by the group `tool-authors`.
+
+An upload with a `manifest.json` (the shape tools write, `hydrowf_ogc/stac.py`) gets a full STAC Item
+(bbox, period, assets); without one, its Item lists the files and takes its extent from `extent`.
+
+## 6. Ownership, visibility, quota, delete
+
+### 6.1 Who may publish what (hydrowf-registry)
+
+The rule for data follows **where its bytes are**, which is what it protects: Argo stages hosted data
+with the cluster's credentials, so **a data lego's `location` is a read capability**. Whoever may publish
+a location can make a run read it.
+
+| The lego | Who may publish it |
+|---|---|
+| a datatype | any signed-in user (it has no bytes; only tools give it meaning, and only tool-authors publish tools) |
+| a tool | `tool-authors`, as today |
+| data with a `url` | any signed-in user, as today |
+| data with a `location` under `users/<sub>/` | only the user `<sub>` (tool-authors included: never someone else's prefix) |
+| data with a `location` under `platform/`, or `tables` | `tool-authors` |
+| data with any other `location` | nobody (422) |
+| a pipeline | any signed-in user, as today |
+
+- `produced_by` **only from hydrowf-ogc**: the request must carry hydrowf-ogc's service token (a Keycloak
+  service account with the role `produced-by-writer`) next to the caller's, and the `location` must be
+  under `users/<caller sub>/runs/<produced_by.job>/`. A user's token alone can't set it: it carries the
+  step's memo key (8), which decides other people's runs, and a forged one would hand everyone whose step
+  matches it the forger's bytes.
+- An id's kind is fixed by its first version (`lego_ids.kind`, `store.py` `_claim`), so an id stays a
+  datatype or data for good.
+- These rules get their own tests.
+
+### 6.2 Visibility
+
+- `owner` (the default) or `public`. Public user data is visible to everyone in the registry, /ogc and the
+  catalog, readable by anyone (6.5), and may be used by anyone's pipelines, public ones included.
+- A public lego may reference only public legos, as today (`store.py` `_referenced`): a public pipeline
+  can't use private data, and a public data lego's datatype is public.
+
+### 6.3 Quota
+
+- Usage is the size of everything under `users/<sub>/` (one listing, summed), cached per user for a
+  minute. `platform/` has no quota.
+- `quota.gb: 50` in the manager config. Over it: new upload keys, seals and executions are refused (413,
+  "you're using N of 50 GB"), with what is using the space. Evicting old jobs to make room is #24372.
+- `GET /data/usage`: the caller's usage by part (runs, kept, uploads).
+
+### 6.4 Delete and withdraw
+
+`DELETE /data/{id}/{version}` (owner):
+
+1. The registry marks the version **withdrawn** (a new column, `withdrawn_at`; the row and its body stay,
+   so past jobs and other legos still read what it was). Withdrawn versions are left out of listings and
+   can't be referenced by new legos; `GET /legos/{id}/{version}` still answers, with `withdrawn_at`.
+2. hydrowf-ogc deletes the bytes at its `location`.
+3. /ogc no longer offers pipelines that reference it (they fail `check_pipeline`: the data isn't among
+   the legos the caller may use), and an execution naming it is refused: "data X@v was withdrawn by its
+   owner". Past jobs keep their record.
+
+A kept output that was never published is deleted with `DELETE /jobs/{id}/outputs/{step}/{output}`.
+Dismissing a job deletes its not-kept outputs only. Datatypes aren't deleted (they hold no bytes).
+
+### 6.5 Reading
+
+- Private data: its owner only. Public data: anyone, a token not needed.
+- `GET /data/{id}/{version}/files/{path}`: a 302 to a presigned URL (`downloads.py`). A stable address,
+  so catalog asset links don't expire.
+- `GET /data/{id}/{version}/credentials`: read keys for its location (`credentials.py`), no-store.
+- In a run: by `{data: {id, version}}` in a pipeline, or as an `s3://` input (`check_inputs`: a key under
+  the location of a data lego the caller may use, private own or public; its datatype is checked against
+  the port).
+
+## 7. Discovery
+
+### 7.1 `/data` in /ogc
+
+| Route | Answer |
+|---|---|
+| `GET /datatypes` | the datatypes the caller may use |
+| `GET /data[?type=<datatype id>&owner=me]` | data legos the caller may use (public and their own), with id, version, type, title, owner, visibility |
+| `GET /data/{id}/{version}` | the lego, its files and their links |
+| `GET /data/usage` | 6.3 |
+
+### 7.2 STAC catalog
+
+hydrowf-ogc serves a STAC API (core, collections, item search by `bbox`, `datetime` and `collections`)
+under `/stac`, built from the registry snapshot it already holds:
+
+| STAC | hydrowf |
+|---|---|
+| Catalog | the platform |
+| Collection | a datatype that has public data (`ngen-run`, `fim.depth-grids`, `hydrofabric`) |
+| Item | a public data lego, with its owner, what produced it, and its title |
+| Assets | its files, linked through `/data/{id}/{version}/files/{path}` |
+
+- An Item's geometry, period and assets come from the data's manifest (`stac.py`, as for job results),
+  read once when the lego is published and cached. Without a manifest they come from `extent` (7.3); with
+  neither, the Item has assets only and no geometry.
+- **External data** (public) is an Item too, with differences:
+  - its asset is the source URL itself, not a `/data/…/files/…` link: we hold no bytes or keys for it,
+    and it is public (anonymous access). An `s3://` URL is kept as given (no guessed https link:
+    endpoints differ), with the asset marked as S3;
+  - hydrowf-ogc **never fetches it** to build the Item: the URL is the publisher's choice, and
+    `public_host` is a first line of defense only (a public name can resolve to an internal address,
+    models/lego.py), so fetching it would make the catalog a way into the cluster. Its extent is what the
+    publisher states (7.3);
+  - `hydrowf:hosted: false` on the Item: the platform doesn't keep it, and the link may stop working.
+- Anonymous calls see public data. With a token, the caller's own private data too.
+- **STAC Browser** (Radiant Earth's open-source UI) pointed at `/stac` is the catalog UI; the studio
+  links to it. Search is done in memory over the public snapshot; a STAC database (pgstac) is for when
+  that stops fitting.
+
+### 7.3 `DataLego.extent`
+
+Optional, for data whose bytes don't say where and when they are (external data, an upload without a
+manifest):
+
+```yaml
+extent: {bbox: [-125, 24, -66, 50], start_datetime: 1979-02-01T00:00:00Z, end_datetime: 2023-01-31T23:00:00Z}
+```
+
+`bbox` is WGS84 lon/lat with west <= east, as the manifest's; the period is both ends or neither. A
+manifest, when there is one, wins over it.
+
+## 8. Memoization (designed here, built after the catalog)
+
+A step whose result exists already isn't run again: the caller's own kept outputs are reused across their
+runs, and public ones across everyone's (a hydrofabric subset for a gage is computed once).
+
+### 8.1 Memo key
+
+```
+key(step) = sha256 of a canonical JSON of:
+    tool id@version                       (immutable: image, command, args)
+    the step's scalar values              (resolved: constants, pipeline inputs, port defaults)
+    each data input:  data lego id@version | the memo key of the upstream step and output it links from
+                      | for an s3:// input, the key in its data lego's produced_by (none: no key)
+    the datatype chosen for each output
+```
+
+Upstream keys feed downstream ones, so a rerun with the same inputs can hit at every step, and a changed
+input misses from that step on. `render` records each memoizable step's key in `hydrowf/step-keys`
+(`{"<step>": "<sha256>"}`); `produced_by.key` is the key of the step that wrote the output.
+
+### 8.2 Which steps
+
+- `ToolLego.memoizable: bool = False`, set by the tool's author: the same inputs give the same bytes (no
+  randomness, no live data). `hydrofabric-subset`, `ngiab-to-cng`, `cng-to-ngen` qualify;
+  `ngiab-calibrate` doesn't.
+- A step that reads an `s3://` input with no key (a caller's file that isn't a data lego with
+  `produced_by`) has no key and always runs.
+- External data counts by `id@version`: publishing a version of external data claims its content doesn't
+  change (a live feed is published as a version per snapshot).
+
+### 8.3 Lookup at execute
+
+In DAG order, for each memoizable step: the data legos the caller may use (own and public, not withdrawn)
+whose `produced_by.key` is the step's key and whose `type` is each output's datatype. When every output
+the pipeline needs from the step has one, the step is dropped, and its links become `{data: …}` sources
+for the later steps. Only kept and published outputs are hits (decided 2026-11-30): an output nobody kept
+is never reused, so hits don't depend on other jobs' lifetimes.
+
+The job's steps report a hit as `cached` (a new `STEP_STATUS` word, hydrowf-ogc `manager.py`), naming the
+data lego used.
+
+### 8.4 Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Argo's `memoize` (a ConfigMap cache per template) | doesn't know visibility (one user would reuse another's private output); ConfigMaps hold 1 MB; entries name artifact keys our GC deletes with the job |
+| Reuse any output still alive | hits would depend on other jobs' TTLs and quota eviction, and finding them means asking Argo per step |
+| Pre-compute hydrofabric subsets for every gage | memoization gets the same for what people actually run |
+
+## 9. Changes by repository
+
+### 9.1 hydrowf-core
+
+- `DatatypeLego` (new) and the slimmer `DataLego` (2.2); `Lego`, `LEGOS` and `LEGO` take the new kind;
+  `data_kind` and `DataLego.storage` go.
+- The hosted-key rule (replaces `managed_key` and `MANAGED_PREFIX`): a plain key under
+  `platform/<id>/<version>/` or `users/<sub>/`.
+- `validate.py`: ports name datatypes; the port check is `port.data == data.type.id`; data's place matches
+  its datatype's driver; `type` exists and is visible.
+- `adapters/argo.py`: `output_artifact`, `output_formats` and `chosen_format` read datatypes;
+  `data_source` takes the place from the data lego and the shape from its datatype. `render(..., owner=,
+  keep=)`: every output's key under `users/<owner>/runs/<job>/<step>/`, `.tgz` outputs included;
+  per-artifact GC (4.1); `hydrowf/step-formats` and `hydrowf/keep`; `linked_prefix` moves with it; the
+  `managed` workflow-name guard goes.
+- `adapters/ogc.py`: data ports described by their datatype.
+- `ArgoRuntime.step_outputs(name)`; `RunStatus` reads the new annotations.
+- Tests and fixtures (`tests/fixtures/legos.yaml`) in the new shape.
+- Later (8): `ToolLego.memoizable`, `memo_key()`, `hydrowf/step-keys`, render takes hits as data sources.
+
+### 9.2 hydrowf-registry
+
+- `may_add` by kind and location (6.1); `produced_by` only with hydrowf-ogc's service token;
+  `references()` includes a data lego's `type`, and a tool's port datatypes.
+- `lego_ids.data_kind` is dropped (an Alembic migration); `kind` fixes an id's kind, as today.
+- `withdrawn_at` (a migration), `DELETE /legos/{id}/{version}` for the owner, listings without withdrawn
+  versions; `GET /legos?kind=datatype`.
+- Fixtures in the new shape; the hydrowf-core pin.
+
+### 9.3 hydrowf-ogc
+
+- `registry/legos.yaml` rewritten (2.6).
+- Config, under `server.manager.connection`:
+  ```yaml
+  uploads: {role_arn: arn:aws:iam::123456789012:role/hydrowf-writer}   # writes users/* and platform/*
+  quota: {gb: 50}
+  ```
+  The writer's keys: `HYDROWF_S3_WRITER_ACCESS_KEY` / `_SECRET_KEY` on kind, the pod's role on EKS.
+- Execute reads `keep`; `render` gets `owner` and `keep`.
+- `_may_read` and `check_inputs`: job keys are `users/<me>/runs/<job>/<step>/<output>`; data keys are
+  under the location of a data lego the caller may use; `_type_problem` compares datatypes.
+- Routes: 4.2, 5, 6.4, 7.1, 7.2.
+- `credentials.py`: a write session policy beside the read one.
+- A Keycloak service account for hydrowf-ogc (`produced-by-writer`), its token sent with publishes that set
+  `produced_by`.
+- Later (8): lookup at execute, the `cached` step status.
+- The hydrowf-core pin.
+
+### 9.4 hydrowf-deploy
+
+- `local/s3-writer.sh` and its policy: RustFS user `hydrowf-writer` with Put, Get, List and Delete on
+  `users/*` and `platform/*` only, its keys in a Secret (as `s3-reader.sh`).
+- The `produced-by-writer` service account in the local Keycloak realm.
+- An expiry rule for uploads, if RustFS supports lifecycle (phase 6).
+
+### 9.5 hydrowf-studio
+
+- `pipeline.js`: a data lego fits a port when its `type` is the port's datatype (today it compares ids).
+  The rest of the studio's data work (data list, upload, keep, publish) is its own work after phase 6.
+
+## 10. Security
+
+- Users write only `users/<sub>/uploads/<upload id>/`, with keys whose policy names that prefix. Every
+  other key is written by Argo (job outputs, under `users/<sub>/runs/`) or hydrowf-ogc (sealed copies).
+- The service sets `location`, `owner`, `produced_by` and (for kept outputs) `type`; the client's values
+  for them are ignored or refused.
+- The registry's location rules (6.1) are the check that matters most: a location is a read capability.
+- Public read routes never list a prefix the lego doesn't name, and never follow a `..` part.
+- Keep and publish pass the job ownership gate first.
+
+## 11. Edge cases
+
+| Case | Answer |
+|---|---|
+| `keep` names a step or output the pipeline doesn't have | 400 at execute |
+| publish an output that wasn't kept, or whose step didn't succeed | 404 |
+| publish the same kept output twice | 409 |
+| publish from a job rendered before this work | 404: it recorded no keep list |
+| seal an empty, missing or someone else's upload | 404 |
+| seal the same upload twice | 404: the first deleted it |
+| over quota | 413 on upload keys, seal and execute, with the usage |
+| registry refuses or is down during a seal | its status (or 503); the copy is deleted; the upload stays |
+| a data lego without `type`, or naming something that isn't a datatype | 422 |
+| a data lego with none, or more than one, of `location`, `url`, `tables` | 422 |
+| a `location` on data whose datatype is `external` (or a `url` on `stac`) | 422 |
+| a tool port naming a data lego instead of a datatype | 422 |
+| a new version changes an id's kind (datatype to data or back) | 409 (`kind` is fixed by the first version) |
+| a location outside `platform/` and `users/` | 422 |
+| a pipeline references withdrawn data | not offered by /ogc; executing it by id: 400 naming the data |
+| a public pipeline references private data | 422 from the registry, as today |
+| a user POSTs a data lego with `produced_by` using their own token | 403 from the registry |
+| a memo hit's data lego is withdrawn between lookup and run | the run fails staging it; the next run misses and computes |
+
+## 12. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| One `DataLego` that is a type or a copy depending on whether it has a location | the dual lego (a copy that is its own type) is what tied ports to one copy; two kinds make each lego one thing |
+| Types as plain names, not legos | the shape (format, archive, STAC hints, table schemas) and the formats a tool can write would move onto every port that names it, repeated in each tool |
+| Keep `data_kind`, renamed (`managed` to `hosted` or `local`, `output` to `ephemeral`) | it described a point of view, not the data (2.4); `ephemeral` would be untrue of a kept output |
+| User data as versions of the datatype's id | breaks id ownership; mixes everyone's data under one id |
+| Keep after the fact, by copying a job's output | the copy doubles storage, and an intermediate output nobody asked for would have to stay 30 days in case someone wants it (decided 2026-11-30: chosen at run time) |
+| Job outputs at the bucket root, user data under `users/` | no per-user prefix for quota and deletion; the workflow-name guard stays the protection |
+| Two buckets (runs, data) | one quota over both is what users have (decided 2026-11-30); lifetimes are per artifact, not per bucket |
+| The platform as a user (`users/hydrowf/`) | the platform's publishers are tool-authors with their own `sub`, which breaks "`users/<sub>/` is yours", and the quota would need an exception |
+| Presigned PUT URLs for uploads | one per object; a Zarr store has thousands |
+| Public data permanent once published | decided 2026-11-30: delete is a withdraw |
+| A STAC database now | the public snapshot fits in memory for now; pgstac when it doesn't |
+
+## 13. Tests
+
+| Where | What |
+|---|---|
+| core | `DatatypeLego` and `DataLego` rules (one place, it matches the driver, `type` required); ports name datatypes; the port check by `type`; the hosted-key rule (`platform/`, `users/`, others refused); `produced_by` rules; keys under `users/<owner>/runs/` for file, directory and `.tgz` outputs; GC strategy per artifact for kept, intermediate and pipeline outputs; `hydrowf/step-formats` and `hydrowf/keep`; `step_outputs`; render reads archive and format from datatypes |
+| registry | `may_add` by kind and location (own prefix ok; another user's prefix refused, tool-authors included; `platform/` and tables for tool-authors only; datatypes and urls for anyone); `produced_by` refused without hydrowf-ogc's service token; kind fixed by the first version; the `data_kind` column migration; `type` checked; withdraw: owner only, hidden from listings, refused as a new reference, still readable by id@version |
+| ogc | the rewritten `legos.yaml` validates and its pipelines are offered; execute with `keep` (bad names 400); publish (not kept, not succeeded, twice, someone else's job); uploads (key policy scope, no-store, seal paths, copy deleted on refusal, platform uploads for tool-authors only); quota (413 with usage); `_may_read` with the new keys, public and private data; `/datatypes`, `/data`, files redirect, public without a token, private 404 to others; STAC collections, items, search; withdraw stops runs |
+| kind | seed the rewritten `legos.yaml` into a new database; run `ngiab-simulation` keeping `run/ngen_run`: the intermediate `preprocess` output is gone after completion, the kept one stays after dismiss; publish it public as `my-run` (`type: ngen-run`); a second user finds it in `/stac` and STAC Browser, and runs their own one-step pipeline on it (`ngiab-run` with `{data: my-run}`); upload a GeoPackage (`type: hydrofabric-gpkg`), a write outside the upload prefix refused; withdraw `my-run`: the second user's pipeline is no longer offered and the bytes are gone; quota refusal with a small `quota.gb` |
+
+## 14. Work breakdown
+
+Each phase is its own PR, tested before the next.
+
+1. **hydrowf-core**: `DatatypeLego` and the new `DataLego`; checks; the hosted-key rule; render and
+   runtime changes (keys under `users/<owner>/runs/`, per-artifact GC, annotations, `step_outputs`).
+2. **hydrowf-registry**: `may_add` by kind and location, `produced_by` from hydrowf-ogc only, the
+   `data_kind` migration, `type` references, withdraw.
+3. **hydrowf-deploy and hydrowf-ogc**: `legos.yaml` rewritten; writer user and service account; keep at
+   execute, publish, uploads, quota, delete, `/datatypes` and `/data`; the studio's port match.
+4. **hydrowf-ogc**: the STAC API; STAC Browser on kind.
+5. **Memoization** (8): core keys and `memoizable`, lookup in hydrowf-ogc.
+6. **kind end to end**, then the studio (keep checkboxes in the run form, data list, upload, publish,
+   link to the catalog) as its own work.
+
+## 15. Decisions (2026-11-30)
+
+- Iceberg reads at run time are not part of this work; user data is `stac` data.
+- Two kinds of lego for data: `datatype` (the shape; what tool ports name) and `data` (one copy, at one
+  place; it names its datatype with `type`).
+- `data_kind` goes: it described a point of view, not the data.
+- The bucket: `platform/` and `users/<sub>/` (`runs/`, `data/`, `uploads/`); `managed/` goes.
+- Upload keys come from hydrowf-ogc.
+- Any step output may be kept, chosen when the job is run.
+- One space per user, 50 GB over everything.
+- Outputs not kept: intermediate ones go when the job completes; pipeline outputs follow the TTL.
+- Users may make their data public; public data is discovered through a STAC catalog.
+- Deleting public data withdraws it.
+- /ogc lists and serves data (`/datatypes`, `/data`, `/stac`); the registry stores the legos.
+- The field for what produced an output is `produced_by`; only hydrowf-ogc sets it.
+- Memoization reuses only kept and published outputs (own and public); designed here, built after the
+  catalog.

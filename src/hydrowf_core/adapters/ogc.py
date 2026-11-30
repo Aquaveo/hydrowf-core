@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from hydrowf_core.models.lego import DataLego, Lego, Pipeline, PipelineInput, Port, ToolLego, anchored, chosen_format
+from hydrowf_core.models.lego import (DatatypeLego, Lego, Pipeline, PipelineInput, Port, ToolLego, anchored,
+                                      chosen_format)
 
 S3_URI = r"^s3://[^/]+/.+"
 JSON_TYPES = {"string": "string", "int": "integer", "float": "number", "boolean": "boolean"}
@@ -40,7 +41,7 @@ def port_schema(port: Port) -> dict:
 
 
 def describe(port: Port, data_titles: dict[str, str], data: str | None = None) -> str:
-    """The port's description, followed by the title of the data lego it carries (`data`: the format a
+    """The port's description, followed by the title of the datatype it carries (`data`: the format a
     step chose for an output that has several)."""
     parts = [port.description] if port.description else []
     data = data or port.data
@@ -66,12 +67,12 @@ def patterns(port: Port, pipeline: Pipeline, tools: dict) -> list[str]:
 def process_description(pipeline: Pipeline, legos: Iterable[Lego]) -> dict:
     """The OGC process description of `pipeline`.
 
-    `legos` must contain the steps' tools and the data legos their ports carry (registry.check has
+    `legos` must contain the steps' tools and the datatypes their ports carry (registry.check has
     passed on them).
     """
     legos = list(legos)
     tools = {(x.id, x.version): x for x in legos if isinstance(x, ToolLego)}
-    data_titles = {x.id: x.title for x in legos if isinstance(x, DataLego)}
+    data_titles = {x.id: x.title for x in legos if isinstance(x, DatatypeLego)}
     steps = {s.name: s for s in pipeline.steps}
 
     inputs = {}

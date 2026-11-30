@@ -10,6 +10,8 @@ metadata:
   annotations:
     hydrowf/outputs: '{"run": "run/ngen-run", "cng": "to-cng/cng"}'
     hydrowf/formats: '{"run": "ngen-run@1.0.0", "cng": "ngen-cng@1.0.0"}'
+    hydrowf/step-formats: '{"preprocess/ngen_run": "ngen-run@1.0.0", "run/ngen_run": "ngen-run@1.0.0", "to-cng/cng": "ngen-cng@1.0.0"}'
+    hydrowf/keep: '[]'
 spec:
   entrypoint: main
   artifactGC: {strategy: OnWorkflowDeletion}     # deleting the run deletes its outputs
@@ -53,6 +55,7 @@ spec:
       artifacts:
       - name: ngen-run
         path: /work/ngen-run
+        artifactGC: {strategy: OnWorkflowCompletion}     # an intermediate output nobody kept
     volumes:
     - name: work
       emptyDir: {}

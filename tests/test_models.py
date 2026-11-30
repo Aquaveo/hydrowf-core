@@ -4,26 +4,28 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from hydrowf_core.models import LEGOS, DataLego, ToolLego
+from hydrowf_core.models import LEGOS, DataLego, DatatypeLego, ToolLego
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 TOOL = {"kind": "tool", "id": "t", "version": "0.1.0", "title": "t", "image": "busybox:1.36", "command": ["true"]}
-DATA = {"kind": "data", "id": "d", "version": "1.0.0", "title": "d"}
+DATATYPE = {"kind": "datatype", "id": "dt", "version": "1.0.0", "title": "dt"}
+DATA = {"kind": "data", "id": "d", "version": "1.0.0", "title": "d", "type": {"id": "dt", "version": "1.0.0"}}
 
 
 def table(columns, partition=(), sort=()):
-    return {**DATA, "data_kind": "managed",
+    return {**DATATYPE,
             "storage": {"driver": "iceberg",
                         "tables": {"t": {"columns": columns, "partition": list(partition), "sort": list(sort)}}}}
 
 
 def test_fixture_legos_validate():
     legos = LEGOS.validate_python(yaml.safe_load((FIXTURES / "legos.yaml").read_text()))
-    assert [type(x).__name__ for x in legos].count("DataLego") == 8
+    assert [x.id for x in legos if isinstance(x, DataLego)] == ["nwm-retrospective-3.0-forcing", "hydrofabric-v2.2"]
+    assert len([x for x in legos if isinstance(x, DatatypeLego)]) == 8
     assert [x.id for x in legos if isinstance(x, ToolLego)] == [
         "hydrofabric-subset", "ngiab-preprocess", "ngiab-run", "ngiab-to-cng"]
-    assert not isinstance(legos[-1], (DataLego, ToolLego))   # the pipeline
+    assert not isinstance(legos[-1], (DataLego, DatatypeLego, ToolLego))   # the pipeline
 
 
 @pytest.mark.parametrize("bad, message", [
@@ -31,10 +33,8 @@ def test_fixture_legos_validate():
     ({**TOOL, "inputs": [{"name": "x", "type": "string", "data": "d"}]}, "only file/directory"),
     ({**TOOL, "inputs": [{"name": "x", "type": "enum"}]}, "symbols"),
     ({**TOOL, "image": "busybox"}, "pattern"),                      # unpinned image
-    ({**DATA, "data_kind": "external",
-      "storage": {"driver": "iceberg", "tables": {}}}, "external"),
-    ({**DATA, "data_kind": "external",
-      "storage": {"driver": "external", "url": "file:///etc/passwd", "format": "other"}}, "pattern"),
+    ({**DATATYPE, "storage": {"driver": "external", "format": "zarr", "url": "https://example.org/x"}}, "Extra inputs"),
+    ({**DATA, "url": "file:///etc/passwd"}, "pattern"),
 ])
 def test_invalid_legos_are_rejected(bad, message):
     with pytest.raises(ValidationError, match=message):
@@ -72,7 +72,7 @@ def test_bad_table_layouts_are_rejected(bad, message):
     table(TS, partition=[part("month", "value_time"), part("identity", "location_id")],
           sort=["location_id", "value_time"]),
     table(TS, partition=[part("day", "day"), part("bucket", "location_id", 16), part("truncate", "location_id", 4)]),
-    {**DATA, "data_kind": "managed",
+    {**DATATYPE,
      "storage": {"driver": "iceberg", "tables": {"t": {"columns": {"ref": "teehr.x@1"}, "sort": ["anything"]}}}},
 ])
 def test_good_table_layouts_pass(good):
@@ -83,7 +83,7 @@ def test_good_table_layouts_pass(good):
 
 
 def external(url):
-    return {**DATA, "data_kind": "external", "storage": {"driver": "external", "url": url, "format": "other"}}
+    return {**DATA, "url": url}
 
 
 @pytest.mark.parametrize("bad, message", [
@@ -115,7 +115,7 @@ def test_external_urls_must_name_a_public_host(url):
     "https://8.8.8.8/x",
 ])
 def test_public_external_urls_pass(url):
-    assert LEGOS.validate_python([external(url)])[0].storage.url == url
+    assert LEGOS.validate_python([external(url)])[0].url == url
 
 
 def test_the_limits_are_in_the_json_schema():

@@ -16,7 +16,7 @@ HOST = os.environ.get("HYDROWF_ARGO_HOST")
 pytestmark = pytest.mark.skipif(not HOST, reason="set HYDROWF_ARGO_HOST to run against an Argo server")
 
 HELLO = yaml.safe_load("""
-- {kind: data, id: note, version: 1.0.0, title: A text file, data_kind: output, storage: {driver: stac, format: other}}
+- {kind: datatype, id: note, version: 1.0.0, title: A text file, storage: {driver: stac, format: other}}
 - kind: tool
   id: write-note
   version: 1.0.0
