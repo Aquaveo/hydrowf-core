@@ -6,27 +6,27 @@ its argument list filled in (ToolLego.argv). File and directory ports become Arg
   repository (the bucket is not passed on)
 - a link between steps is `from: {{tasks.<step>.outputs.artifacts.<output>}}`, except into a dataset port
   (below)
-- a registered data lego as a step input (DataSource): external data gives a dataset port of a
-  network tool its URL (the tool reads it in place); managed STAC data is staged from its `location` key
-  for a file or directory port. Iceberg data has no driver here yet.
-- a dataset port reads our bucket in place: a managed data lego's location, or a pipeline dataset input
+- a registered data lego as a step input (DataSource), read as its datatype says: external data gives a
+  dataset port of a network tool its URL (the tool reads it in place); hosted STAC data is staged from
+  its `location` key for a file or directory port. Iceberg data has no driver here yet.
+- a dataset port reads our bucket in place: a hosted data lego's location, or a pipeline dataset input
   (an s3:// key in the bucket, like a file input). The tool gets s3://<bucket>/<key>, and the step gets
   read keys for exactly those keys (`Reader`): an init container presents the pod's projected
   service-account token to the vendor and writes an AWS credentials file the tool's SDK reads. The
   workflow's hydrowf/reads annotation records each step's keys, which is what the vendor scopes to.
   A dataset port may also read an earlier step's output in place (a link): that output's key is then
   <run>/<step>/<output>/ (linked_prefix), which render knows; it needs the workflow's name.
-- no workflow is named `managed`: its outputs would land under managed/, where managed data lives
+- no workflow is named `platform` or `users`: its outputs would land under the prefixes hosted data lives in
 - a tool's `files` are raw artifacts
-- an output is stored as files (archive: none), unless its data lego's storage says archive: tgz, in
+- an output is stored as files (archive: none), unless its datatype's storage says archive: tgz, in
   which case Argo packs it into one .tgz (its default). Files get an explicit key under
   {{workflow.name}}/{{pod.name}}/<output>/: a directory's ends in "/", because Argo's artifact GC deletes
   the files under a key only when it does (workflow/artifacts/s3/s3.go, v4.1.6), and a file's keeps its
   file name (its extension)
 - {run} in args and env becomes {{workflow.name}}, which Argo fills when the pod starts
 - an output that can be written in several formats (Port.formats) is written in the one its step chose
-  (Step.formats, else the first): {<output>_format} is that data lego's id, and its storage decides the
-  archive. The workflow's hydrowf/formats annotation records each pipeline output's data lego as
+  (Step.formats, else the first): {<output>_format} is that datatype's id, and its storage decides the
+  archive. The workflow's hydrowf/formats annotation records each pipeline output's datatype as
   id@version, the version being the latest one at render time
 
 What running on Argo v4.1.6 taught us (hydrowf-platform docs/argo-findings.md):
@@ -43,9 +43,9 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from hydrowf_core.models.lego import (MANAGED_PREFIX, PLAIN_KEY, DataLego, DataSource, ExternalStorage, Lego, Link,
-                                      Pipeline, PipelineInput, Port, Scalar, StacStorage, Step, ToolLego, Value,
-                                      chosen_format, fill, format_name, semver, value_problem)
+from hydrowf_core.models.lego import (PLAIN_KEY, PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
+                                      ExternalStorage, Lego, Link, Pipeline, PipelineInput, Port, Scalar, StacStorage,
+                                      Step, ToolLego, Value, chosen_format, fill, format_name, semver, value_problem)
 from hydrowf_core.registry.validate import data_source_problem
 
 FILE_TYPES = ("file", "directory")
@@ -202,25 +202,27 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, Scalar]) -> dict[st
 
 
 def data_source(step: Step, tool: ToolLego, port: Port, src: DataSource,
-                data: Mapping[tuple[str, str], DataLego], reader: Reader | None = None
+                data: Mapping[tuple[str, str], DataLego | DatatypeLego], reader: Reader | None = None
                 ) -> tuple[str | None, dict | None, str | None]:
     """What a registered data lego gives `port`: (a value, None, the key read in place or None) or (None,
-    an artifact source, None). The same rules as registry.check, checked again here: an external URL is the
-    one thing anyone may publish that reaches a container's command line."""
+    an artifact source, None). `data` holds the data legos and their datatypes. The same rules as
+    registry.check, checked again here: an external URL is the one thing anyone may publish that reaches a
+    container's command line."""
     where = f"step {step.name}.{port.name}"
     lego = data.get(src.data.key())
-    if lego is None:
+    if not isinstance(lego, DataLego):
         raise UnsupportedForArgo(f"{where}: {src.data.id}@{src.data.version} is not a registered data lego")
-    problem = data_source_problem(port, src, {src.data.key(): lego}, tool)
+    datatype = data.get(lego.type.key())
+    problem = data_source_problem(port, src, {src.data.key(): lego, lego.type.key(): datatype}, tool)
     if problem:
         raise UnsupportedForArgo(f"{where}: {problem}")
-    storage = lego.storage
+    storage = datatype.storage
     if isinstance(storage, ExternalStorage):
-        return storage.url, None, None                           # public: read in place, no keys
+        return lego.url, None, None                              # public: read in place, no keys
     if isinstance(storage, StacStorage) and port.type == "dataset":
-        return in_place(where, storage.location, reader), None, storage.location
+        return in_place(where, lego.location, reader), None, lego.location
     if isinstance(storage, StacStorage):
-        return None, {"s3": {"key": storage.location}}, None     # staged like an s3:// pipeline input
+        return None, {"s3": {"key": lego.location}}, None        # staged like an s3:// pipeline input
     raise UnsupportedForArgo(f"{where}: {lego.id} is {storage.driver} data: Argo has no driver for it yet")
 
 
@@ -247,7 +249,7 @@ def caller_read(where: str, url: object, reader: Reader | None) -> str:
 
 
 def task_inputs(step: Step, tool: ToolLego, values: dict[str, Scalar | None],
-                data: Mapping[tuple[str, str], DataLego] | None = None, reader: Reader | None = None,
+                data: Mapping[tuple[str, str], DataLego | DatatypeLego] | None = None, reader: Reader | None = None,
                 input_types: Mapping[str, str] | None = None, linked: Mapping[tuple[str, str], str] | None = None
                 ) -> tuple[dict[str, Scalar | None], dict[str, dict], list[str]]:
     """Where each of the tool's inputs comes from, for one step.
@@ -255,7 +257,7 @@ def task_inputs(step: Step, tool: ToolLego, values: dict[str, Scalar | None],
     Returns (scalars, artifacts, reads):
     - scalars: input name -> value, for every non-file input (unset optional ones as None)
     - artifacts: input name -> Argo artifact source, for file/directory inputs that have one:
-      {"s3": {"key": ...}} from a pipeline input or a managed data lego, {"from": "{{tasks...}}"} from a link
+      {"s3": {"key": ...}} from a pipeline input or a hosted data lego, {"from": "{{tasks...}}"} from a link
     - reads: the keys in our bucket the step reads in place (dataset ports), which its read keys cover
 
     `input_types` is the pipeline's input name -> port type: a dataset port reads in place only from a
@@ -331,29 +333,29 @@ def resources(tool: ToolLego) -> dict:
     return {"requests": requests, "limits": {"memory": requests["memory"]}}
 
 
-def latest_data(legos: Iterable[Lego]) -> dict[str, DataLego]:
-    """Data lego id -> its latest version (by SemVer): the one render uses for archive and records."""
-    latest: dict[str, DataLego] = {}
+def latest_datatypes(legos: Iterable[Lego]) -> dict[str, DatatypeLego]:
+    """Datatype id -> its latest version (by SemVer): the one render uses for archive and records."""
+    latest: dict[str, DatatypeLego] = {}
     for lego in legos:
-        if isinstance(lego, DataLego) and (lego.id not in latest or
-                                           semver(lego.version) > semver(latest[lego.id].version)):
+        if isinstance(lego, DatatypeLego) and (lego.id not in latest or
+                                               semver(lego.version) > semver(latest[lego.id].version)):
             latest[lego.id] = lego
     return latest
 
 
 def output_archives(legos: Iterable[Lego]) -> dict[str, str]:
-    """Data lego id -> how its outputs are stored ("none" or "tgz"), from the latest version of each
-    data lego, when that version has STAC storage. An output whose data isn't here is stored as files."""
-    return {id: lego.storage.archive for id, lego in latest_data(legos).items()
+    """Datatype id -> how its outputs are stored ("none" or "tgz"), from the latest version of each
+    datatype, when that version has STAC storage. An output whose datatype isn't here is stored as files."""
+    return {id: lego.storage.archive for id, lego in latest_datatypes(legos).items()
             if isinstance(lego.storage, StacStorage)}
 
 
 def output_formats(pipeline: Pipeline, legos: Iterable[Lego]) -> dict[str, str]:
-    """Pipeline output name -> the data lego it is written as, id@version: the format its step chose, at
-    that data lego's latest version. Outputs whose tool or data lego isn't in `legos` are left out."""
+    """Pipeline output name -> the datatype it is written as, id@version: the format its step chose, at
+    that datatype's latest version. Outputs whose tool or datatype isn't in `legos` are left out."""
     legos = list(legos)
     tools = {(x.id, x.version): x for x in legos if isinstance(x, ToolLego)}
-    latest = latest_data(legos)
+    latest = latest_datatypes(legos)
     steps = {s.name: s for s in pipeline.steps}
     found = {}
     for out, link in pipeline.outputs.items():
@@ -371,7 +373,7 @@ OUTPUT_PREFIX = "{{workflow.name}}/{{pod.name}}"     # the artifact repository's
 
 def output_artifact(port: Port, path: str, archives: Mapping[str, str], data: str | None = None,
                     prefix: str | None = None) -> dict:
-    """The Argo output artifact of `port`, stored as its data lego says: `data`, the format the step
+    """The Argo output artifact of `port`, stored as its datatype says: `data`, the format the step
     writes (default: the port's first). Its key is under Argo's own prefix (the workflow and pod names it
     fills in), or under `prefix` (<run>/<step>, linked_prefix) for an output a later step reads in place."""
     name = k8s_name(port.name)
@@ -501,8 +503,8 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
     Deleting the workflow deletes its output artifacts and archived logs too (artifactGC). With
     `keep_days`, Argo deletes the workflow, and so its outputs, that many days after it finishes.
     """
-    if name == MANAGED_PREFIX.rstrip("/"):
-        raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {MANAGED_PREFIX}")
+    if name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/")):
+        raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {name}/")
     if keep_days is not None and (isinstance(keep_days, bool) or not isinstance(keep_days, int)
                                   or not 1 <= keep_days <= MAX_KEEP_DAYS):
         raise ValueError(f"keep_days={keep_days!r}: a whole number of days, 1 to {MAX_KEEP_DAYS}")
@@ -512,7 +514,7 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
     legos = list(legos)
     tools = {(x.id, x.version): x for x in legos if isinstance(x, ToolLego)}
     archives = output_archives(legos)
-    data = {(x.id, x.version): x for x in legos if isinstance(x, DataLego)}
+    data = {(x.id, x.version): x for x in legos if isinstance(x, (DataLego, DatatypeLego))}
     values = pipeline_values(pipeline, inputs)
     steps = {s.name: s for s in pipeline.steps}
     templates, tasks = [], []
@@ -563,7 +565,7 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
             "labels": {**extra, "hydrowf/pipeline": pipeline.id, "hydrowf/version": pipeline.version},
             "annotations": {
                 "hydrowf/outputs": json.dumps(outputs),       # pipeline output -> task/artifact
-                "hydrowf/formats": json.dumps(formats),       # pipeline output -> data lego id@version
+                "hydrowf/formats": json.dumps(formats),       # pipeline output -> datatype id@version
                 **({"hydrowf/reads": json.dumps(reads)} if reads else {}),   # step -> keys it reads in place
             },
         },

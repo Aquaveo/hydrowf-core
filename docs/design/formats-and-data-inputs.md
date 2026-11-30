@@ -1,5 +1,9 @@
 # Step 3: tool-declared formats, data legos as inputs, reading in place
 
+Superseded in part (2026-11-30) by [user-data.md](user-data.md): data legos are now datatypes (the shape) and
+data (one copy), `data_kind` and the `managed/` prefix are gone, and hosted data lives under `platform/` and
+`users/<sub>/`.
+
 Status: Parts A-C agreed and built (core #16, #17, #18; ogc #25; tools round trip in review). Part D (reading
 in place) is a draft for review (2026-11-20). Part of the data MVP:
 

@@ -21,7 +21,7 @@ def legos(feeds="out", series_archive="none", port_data="series"):
 def raw(feeds="out", series_archive="none", port_data="series"):
     """A writer whose output `feeds` (out: a directory, single: a file, both of data `series`) feeds the
     evaluator's dataset port; the writer's `log` output is read by nobody. As dicts, for tests to change."""
-    data = [{"kind": "data", "id": i, "version": "1.0.0", "title": i, "data_kind": "output",
+    data = [{"kind": "datatype", "id": i, "version": "1.0.0", "title": i,
              "storage": {"driver": "stac", "format": "other", "archive": a}}
             for i, a in (("series", series_archive), ("other", "none"))]
     writer = {"kind": "tool", "id": "writer", "version": "0.1.0", "title": "writer", "image": "w:1",

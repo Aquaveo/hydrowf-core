@@ -1,20 +1,22 @@
 """Cross-lego checks: run on the whole registry (or a registry plus a lego about to be saved).
 
 The models validate each lego on its own. What needs other legos is here:
-- a tool's file/directory/dataset port names a data lego that exists
+- a tool's file/directory/dataset port names a datatype that exists
+- a data lego's `type` is a registered datatype, and its place matches that datatype's driver: a
+  `location` for stac, a `url` for external, `tables` (the same tables) for iceberg
 - a pipeline step's tool exists (at the pinned version) and is a tool
 - every step input is a port of that tool; every required port is given
-- each source fits its port: same kind (scalar type, file, directory, dataset) and same data lego id
+- each source fits its port: same kind (scalar type, file, directory, dataset) and same datatype
   (an input with a default may stay unconnected); a link carries the format its step chose, and only a
   file or directory output can be linked: into a port of its own kind, or into a later step's dataset
-  port of its data lego, read in place unless that lego packs outputs into one .tgz (design D.7)
+  port of its datatype, read in place unless that datatype packs outputs into one .tgz (design D.7)
 - a step's format choices name outputs that list formats, and one of their formats
-- a data lego feeds a port its driver can serve: external data a dataset port of a tool that declares
-  `network: true` (the tool reads the URL in place); managed STAC data a file or directory port (staged
-  from its `location`: a key ending in "/" is a directory) or a dataset port (read in place with keys the
-  runtime hands the step, render's `reader`); Iceberg data a dataset port (no runtime
-  adapter reads it yet: render refuses it, check doesn't, since a pipeline's wiring doesn't depend on
-  the runtime)
+- a data lego feeds a port when its `type` is the port's datatype and its driver can serve the port:
+  external data a dataset port of a tool that declares `network: true` (the tool reads the URL in place);
+  hosted STAC data a file or directory port (staged from its `location`: a key ending in "/", or one
+  .tgz, is a directory) or a dataset port (read in place with keys the runtime hands the step, render's
+  `reader`; never a .tgz); Iceberg data a dataset port (no runtime adapter reads it yet: render refuses
+  it, check doesn't, since a pipeline's wiring doesn't depend on the runtime)
 
 Returns a list of problems instead of raising on the first one, so a form can show them all.
 """
@@ -22,9 +24,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from hydrowf_core.models.lego import (DataLego, DataSource, ExternalStorage, Lego, Link, Pipeline, PipelineInput,
-                                      Port, StacStorage, Step, ToolLego, Value, chosen_format, semver,
-                                      value_problem)
+from hydrowf_core.models.lego import (DataLego, DataSource, DatatypeLego, ExternalStorage, IcebergStorage, Lego, Link,
+                                      Pipeline, PipelineInput, Port, StacStorage, Step, ToolLego, Value, chosen_format,
+                                      semver, value_problem)
 
 
 def check(legos: Iterable[Lego]) -> list[str]:
@@ -32,17 +34,40 @@ def check(legos: Iterable[Lego]) -> list[str]:
     by_key = {(lego.id, lego.version): lego for lego in legos}
     problems = [f"{k[0]}@{k[1]} is defined more than once"
                 for k in by_key if sum((x.id, x.version) == k for x in legos) > 1]
-    data_ids = {lego.id for lego in legos if isinstance(lego, DataLego)}
+    datatype_ids = {lego.id for lego in legos if isinstance(lego, DatatypeLego)}
     for lego in legos:
         if isinstance(lego, ToolLego):
             for port in lego.inputs + lego.outputs:
                 for data in port.choices:
-                    if data not in data_ids:
+                    if data not in datatype_ids:
                         problems.append(f"tool {lego.id}@{lego.version}: port {port.name}: "
-                                        f"unknown data lego {data!r}")
+                                        f"{data!r} is not a registered datatype")
+        elif isinstance(lego, DataLego):
+            problem = data_problem(lego, by_key)
+            if problem:
+                problems.append(f"data {lego.id}@{lego.version}: {problem}")
         elif isinstance(lego, Pipeline):
             problems += check_pipeline(lego, by_key)
     return problems
+
+
+PLACE = {"stac": "location", "external": "url", "iceberg": "tables"}     # driver -> the data lego's field
+
+
+def data_problem(data: DataLego, by_key: dict[tuple[str, str], Lego]) -> str | None:
+    """Why `data` doesn't fit its datatype: the datatype isn't registered, or the place isn't the one its
+    driver reads (a `location` for stac, a `url` for external, the same `tables` for iceberg)."""
+    datatype = by_key.get(data.type.key())
+    if not isinstance(datatype, DatatypeLego):
+        return f"type {data.type.id}@{data.type.version} is not a registered datatype"
+    driver = datatype.storage.driver
+    if getattr(data, PLACE[driver]) is None:
+        given = next(name for name in PLACE.values() if getattr(data, name) is not None)
+        return f"{datatype.id} is {driver} data, which is at a `{PLACE[driver]}`, not a `{given}`"
+    if isinstance(datatype.storage, IcebergStorage) and set(data.tables) != set(datatype.storage.tables):
+        return (f"its tables {sorted(data.tables)} are not {datatype.id}'s "
+                f"{sorted(datatype.storage.tables)}")
+    return None
 
 
 def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Lego]) -> list[str]:
@@ -91,40 +116,44 @@ def data_source_problem(port: Port, src: DataSource, by_key: dict[tuple[str, str
     data = by_key.get(src.data.key())
     if not isinstance(data, DataLego):
         return f"{src.data.id}@{src.data.version} is not a registered data lego"
-    if port.data != data.id:
-        return f"data lego {data.id} doesn't fit a port of {port.data}"
-    storage = data.storage
+    if port.data != data.type.id:
+        return f"data {data.id} is {data.type.id}, the port wants {port.data}"
+    problem = data_problem(data, by_key)
+    if problem:
+        return f"data {data.id}: {problem}"
+    storage = by_key[data.type.key()].storage
     if isinstance(storage, ExternalStorage):
         if port.type != "dataset":
             return f"external data {data.id} is read in place: it feeds a dataset port, not a {port.type} port"
         if not tool.network:
             return f"external data {data.id} is read from the internet: {tool.id} must declare network: true"
         return None
-    if isinstance(storage, StacStorage) and storage.location is not None:
-        return managed_problem(data.id, storage.location, port.type)
     if isinstance(storage, StacStorage):
-        return f"{data.id} is output data: a run's output is passed as a link or an s3:// input, not by id"
+        return hosted_problem(data.id, data.location, port.type, storage.archive)
     if port.type != "dataset":                           # Iceberg: tables, read in place
         return f"{storage.driver} data {data.id} is read in place: it feeds a dataset port, not a {port.type} port"
     return None                                          # whether a runtime can read it is the adapter's call
 
 
-def managed_problem(data_id: str, location: str, port_type: str) -> str | None:
-    """Why managed data at `location` can't feed a `port_type` port: Argo stages it, with its own
-    credentials, as the file or directory the location names; a dataset port reads it in place, with
-    read keys the runtime hands the step (render's `reader`)."""
+def hosted_problem(data_id: str, location: str, port_type: str, archive: str = "none") -> str | None:
+    """Why hosted data at `location` can't feed a `port_type` port: Argo stages it, with its own
+    credentials, as the file or directory the location names (a key ending in "/" is a directory, and so
+    is one .tgz, which Argo unpacks); a dataset port reads files in place, with read keys the runtime
+    hands the step (render's `reader`), so never a .tgz."""
     if port_type == "dataset":
+        if archive == "tgz":
+            return f"data {data_id} is one .tgz ({location}): a dataset port reads files in place, not a .tgz"
         return None
-    kind = "directory" if location.endswith("/") else "file"
+    kind = "directory" if location.endswith("/") or archive == "tgz" else "file"
     if kind != port_type:
-        return f"managed data {data_id} is a {kind} ({location}), the port wants a {port_type}"
+        return f"data {data_id} is a {kind} ({location}), the port wants a {port_type}"
     return None
 
 
 def linked_read_problem(what: str, data: str, by_key: dict[tuple[str, str], Lego]) -> str | None:
-    """Why a later step's dataset port can't read the step output `what` (of data lego `data`) in place: the
-    data lego's newest version, which render stores the output by, keeps it as one .tgz."""
-    versions = [x for x in by_key.values() if isinstance(x, DataLego) and x.id == data]
+    """Why a later step's dataset port can't read the step output `what` (of datatype `data`) in place: the
+    datatype's newest version, which render stores the output by, keeps it as one .tgz."""
+    versions = [x for x in by_key.values() if isinstance(x, DatatypeLego) and x.id == data]
     newest = max(versions, key=lambda x: semver(x.version), default=None)
     if newest is not None and isinstance(newest.storage, StacStorage) and newest.storage.archive == "tgz":
         return (f"{what} is stored as one .tgz ({data}: archive tgz): a dataset port reads files in place, "
