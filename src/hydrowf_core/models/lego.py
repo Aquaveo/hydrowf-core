@@ -162,6 +162,12 @@ PLATFORM_PREFIX = "platform/"           # platform/<id>/<version>/...: the platf
 USERS_PREFIX = "users/"                 # users/<sub>/...: everything of one user (runs/, data/, uploads/)
 
 
+def k8s_name(name: str) -> str:
+    """A port or step name as Kubernetes and the artifact keys spell it (my_out: my-out): an output's folder in
+    a run's keys, and its Argo artifact name."""
+    return name.replace("_", "-")
+
+
 def plain_key_parts(key: str) -> list[str] | None:
     """The parts of `key` if it is a plain key (A-Z a-z 0-9 . _ / -) with no empty, `.` or `..` part; a
     trailing "/" (a folder) is allowed. None otherwise."""
@@ -339,11 +345,10 @@ class DataLego(LegoBase):
         produced = self.produced_by
         if parts[0] == "users" and parts[2] == "runs":
             if produced and (parts[3] != produced.job or parts[4] != produced.step
-                             or parts[5] != produced.output.replace("_", "-")):
+                             or parts[5] != k8s_name(produced.output)):
                 raise ValueError(f"location {self.location!r}: produced_by names job {produced.job}, step "
                                  f"{produced.step}, output {produced.output}, so the location is under "
-                                 f"users/<sub>/runs/{produced.job}/{produced.step}/"
-                                 f"{produced.output.replace('_', '-')}/")
+                                 f"users/<sub>/runs/{produced.job}/{produced.step}/{k8s_name(produced.output)}/")
         elif produced:
             raise ValueError(f"data {self.id}: produced_by goes with a job's output location "
                              "(users/<sub>/runs/<job>/<step>/<output>)")

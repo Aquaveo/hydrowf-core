@@ -59,6 +59,30 @@ def test_an_owners_run_needs_a_name():
         owned(name=None)
 
 
+@pytest.mark.parametrize("name", ["job.1", "Job-1", "job_1", "-job", "a" * 64])
+def test_an_owners_run_name_is_a_dns_label(name):
+    with pytest.raises(ValueError, match="a DNS label"):
+        owned(name=name)
+
+
+def test_an_owner_has_a_length_limit():
+    with pytest.raises(ValueError, match="one plain key part"):
+        owned(owner="u" * 129)
+
+
+def test_keep_needs_an_owner():
+    with pytest.raises(ValueError, match="keep needs an owner"):
+        render(PIPELINES["ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=JOB, keep=["run/ngen_run"])
+
+
+def test_keep_naming_a_step_whose_tool_is_missing_says_so():
+    from hydrowf_core.adapters.argo import UnsupportedForArgo
+    found = [x for x in LEGO_LIST if x.id != "ngiab-run"]
+    with pytest.raises(UnsupportedForArgo, match="ngiab-run@2.1.0 is not a registered tool"):
+        render(PIPELINES["ngiab-simulation"], found, INPUTS, ENTRYPOINTS.get, name=JOB, owner=OWNER,
+               keep=["run/ngen_run"])
+
+
 def test_a_later_step_reads_an_owners_output_in_place_under_their_runs():
     workflow = rendered(linked_legos(), owner=OWNER)
     key = f"users/{OWNER}/runs/{JOB}/make/out/"
@@ -133,6 +157,43 @@ def test_status_carries_step_formats_and_the_keep_list():
 @pytest.mark.parametrize("annotation", ["not json", '{"a": 1}', '["no-slash"]', '["a/b/c"]', "[1]"])
 def test_an_unreadable_keep_annotation_reads_as_none(annotation):
     assert keep_of({"hydrowf/keep": annotation}) is None
+
+
+def test_an_empty_keep_list_is_not_a_missing_one():
+    assert keep_of({"hydrowf/keep": "[]"}) == []
+
+
+def tampered(step, key):
+    wf = recorded(STEP_FORMATS)
+    node = next(n for n in wf["status"]["nodes"].values() if n.get("displayName") == step)
+    next(a for a in node["outputs"]["artifacts"] if a["name"] == "ngen-run")["s3"]["key"] = key
+    return wf
+
+
+@pytest.mark.parametrize("key", [
+    "platform/hydrofabric/1.0.0/s1/x.gpkg",                       # someone's data, not this run's output
+    f"users/other/runs/{SUCCEEDED['metadata']['name']}/preprocess/other/x",
+    "users/u/runs/another-run/preprocess/ngen-run/x",
+    f"{SUCCEEDED['metadata']['name']}/../users/u/data/x",
+    f"users/u/runs/{SUCCEEDED['metadata']['name']}/preprocess/ngen-run",          # the folder without its "/"
+    "another-run/pod/ngen-run.tgz",
+    f"{SUCCEEDED['metadata']['name']}/pod/other.tgz",
+    f"{SUCCEEDED['metadata']['name']}/pod/ngen-run.tgz/extra",
+    "{{workflow.name}}/x/ngen-run.tgz",
+])
+def test_a_status_key_that_isnt_where_render_puts_the_output_is_left_out(key):
+    found = runtime(tampered("preprocess", key))
+    assert "preprocess/ngen_run" not in found.step_outputs("x")
+    assert "run/ngen_run" in found.step_outputs("x")              # the untouched step is still there
+
+
+@pytest.mark.parametrize("key", [
+    f"users/u/runs/{SUCCEEDED['metadata']['name']}/preprocess/ngen-run/ngen-run.tgz",
+    f"users/u/runs/{SUCCEEDED['metadata']['name']}/preprocess/ngen-run/",       # a directory output
+    f"{SUCCEEDED['metadata']['name']}/preprocess/ngen-run/",
+])
+def test_render_s_own_layouts_are_read(key):
+    assert runtime(tampered("preprocess", key)).step_outputs("x")["preprocess/ngen_run"] == f"s3://my-bucket/{key}"
 
 
 @pytest.mark.parametrize("annotation", ["not json", '{"run": "ngen-run@1"}', '{"a/b/c": "x@1"}', '{"a/b": "no-at"}'])

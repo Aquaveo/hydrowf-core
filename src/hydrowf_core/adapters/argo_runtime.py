@@ -13,7 +13,6 @@ The bucket is the cluster's artifact repository bucket: Argo records only the ke
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,7 +21,8 @@ from hera.exceptions import InternalServerError
 from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
-from hydrowf_core.adapters.argo import check_labels, k8s_name
+from hydrowf_core.adapters.argo import check_labels
+from hydrowf_core.models.lego import k8s_name, plain_key_parts
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -118,17 +118,12 @@ class ArgoRuntime:
         (artifact.name, artifact.s3.key).
         """
         wf = self._get(name)
-        wanted = outputs_of(wf.metadata.annotations or {})
-        pods = {n.display_name: n for n in ((wf.status and wf.status.nodes) or {}).values()
-                if n.type == "Pod" and n.phase == "Succeeded"}        # unfinished steps have no outputs yet
+        keys = succeeded_keys(wf)
         found: dict[str, str] = {}
-        for output, ref in wanted.items():
+        for output, ref in outputs_of(wf.metadata.annotations or {}).items():
             task, artifact = ref.split("/", 1)
-            node = pods.get(task)
-            artifacts = (node.outputs.artifacts or []) if node and node.outputs else []
-            match = next((a for a in artifacts if a.name == artifact and a.s3 and a.s3.key), None)
-            if match:
-                found[output] = f"s3://{self.bucket}/{match.s3.key}"
+            if key := keys.get((task, artifact)):
+                found[output] = f"s3://{self.bucket}/{key}"
         return found
 
     def step_outputs(self, name: str) -> dict[str, str]:
@@ -137,18 +132,42 @@ class ArgoRuntime:
         rendered before step-formats. An output collected since (an intermediate one nobody kept, once the
         run completed) is listed all the same: Argo keeps the key, not whether the object is still there."""
         wf = self._get(name)
-        wanted = step_formats_of(wf.metadata.annotations or {})
-        pods = {n.display_name: n for n in ((wf.status and wf.status.nodes) or {}).values()
-                if n.type == "Pod" and n.phase == "Succeeded"}
+        keys = succeeded_keys(wf)
         found: dict[str, str] = {}
-        for ref in wanted:
+        for ref in step_formats_of(wf.metadata.annotations or {}):
             step, output = ref.split("/", 1)
-            node = pods.get(step)
-            artifacts = (node.outputs.artifacts or []) if node and node.outputs else []
-            match = next((a for a in artifacts if a.name == k8s_name(output) and a.s3 and a.s3.key), None)
-            if match:
-                found[ref] = f"s3://{self.bucket}/{match.s3.key}"
+            if key := keys.get((step, k8s_name(output))):
+                found[ref] = f"s3://{self.bucket}/{key}"
         return found
+
+
+def output_key(key: object, run: str, step: str, artifact: str) -> bool:
+    """Whether `key` is where render() stores `step`'s output `artifact` in run `run`: a plain key, at
+    users/<owner>/runs/<run>/<step>/<artifact>/… (an owner's run), <run>/<step>/<artifact>/… (read in place
+    without an owner) or <run>/<pod>/<artifact>[.tgz|/…] (Argo's default). Anyone who may edit workflows
+    could change a status's keys, and callers delete and publish at them."""
+    parts = plain_key_parts(key) if isinstance(key, str) else None
+    if parts is None:
+        return False
+    folder = key.endswith("/")                 # a directory output: the folder itself, "/" and all
+    if parts[0] == "users":
+        return parts[2:6] == ["runs", run, step, artifact] and (len(parts) >= 7 or len(parts) == 6 and folder)
+    return len(parts) >= 3 and parts[0] == run and (
+        parts[2] == artifact and (len(parts) >= 4 or folder) or parts[2] == f"{artifact}.tgz" and len(parts) == 3)
+
+
+def succeeded_keys(wf: m.Workflow) -> dict[tuple[str, str], str]:
+    """(step, artifact name) -> its key, for every artifact of every succeeded step whose key is where
+    render() puts it (output_key); unfinished steps have no outputs yet."""
+    found = {}
+    for node in ((wf.status and wf.status.nodes) or {}).values():
+        if node.type != "Pod" or node.phase != "Succeeded" or not node.outputs:
+            continue
+        for artifact in node.outputs.artifacts or []:
+            key = artifact.s3.key if artifact.s3 else None
+            if output_key(key, wf.metadata.name, node.display_name, artifact.name):
+                found[(node.display_name, artifact.name)] = key
+    return found
 
 
 def time(t: m.Time | None) -> datetime | None:
@@ -189,12 +208,8 @@ def outputs_of(annotations: dict[str, str]) -> dict[str, str]:
     return found
 
 
-PLAIN_KEY = re.compile(r"[A-Za-z0-9._/-]+")
-
-
 def plain_key(key: object) -> bool:
-    return isinstance(key, str) and bool(PLAIN_KEY.fullmatch(key)) and all(
-        part not in ("", ".", "..") for part in key.removesuffix("/").split("/"))
+    return isinstance(key, str) and plain_key_parts(key) is not None
 
 
 def reads_of(annotations: dict[str, str]) -> dict[str, list[str]]:

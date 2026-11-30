@@ -83,6 +83,7 @@ def task(workflow):
     "platform//conus-gpkg/2.2.0/x", "platform/conus-gpkg/2.2.0/a b", "platform/{{x}}/2.2.0/x",
     "/platform/conus-gpkg/2.2.0/x", "platform/./conus-gpkg/2.2.0/x",
     "users/u1/uploads/up1/x/y", "users/u1/other/a/b/c", "users/u1/data/conus-gpkg/2.2.0",
+    "users/u1/runs/j/s/", "platform/conus-gpkg/2.2.0",
 ])
 def test_a_location_is_a_plain_key_where_hosted_data_lives(location):
     bad = copy.deepcopy(HOSTED)
@@ -131,6 +132,23 @@ def test_data_needs_a_type_and_a_datatype_has_no_place():
 
 RUN_KEY = "users/u1/runs/job-1/subset/region/region.gpkg"
 PRODUCED = {"job": "job-1", "pipeline": {"id": "p", "version": "0.1.0"}, "step": "subset", "output": "region"}
+
+
+def test_produced_by_maps_an_underscore_output_to_its_dashed_folder():
+    kept = copy.deepcopy(HOSTED) | {"location": "users/u1/runs/job-1/run/ngen-run/ngen-run.tgz",
+                                    "produced_by": PRODUCED | {"step": "run", "output": "ngen_run"}}
+    assert LEGOS.validate_python([kept])[0].produced_by.output == "ngen_run"
+    kept["location"] = "users/u1/runs/job-1/run/ngen_run/ngen-run.tgz"
+    with pytest.raises(ValidationError, match="run/ngen-run/"):
+        LEGOS.validate_python([kept])
+
+
+def test_a_copy_of_a_tgz_datatype_is_at_a_tgz_key():
+    legos = registry("directory", "conus-gpkg", location="platform/conus-gpkg/2.2.0/s1/conus.gpkg")
+    legos = [x.model_copy(update={"storage": x.storage.model_copy(update={"archive": "tgz"})})
+             if x.id == "gpkg" else x for x in legos]
+    assert ("data conus-gpkg@2.2.0: gpkg keeps each copy as one .tgz, so its location ends in .tgz, "
+            "not 'platform/conus-gpkg/2.2.0/s1/conus.gpkg'") in check(legos)
 
 
 def test_produced_by_names_the_job_step_its_location_is_under():

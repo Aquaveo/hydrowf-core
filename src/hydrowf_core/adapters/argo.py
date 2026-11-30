@@ -50,9 +50,12 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from hydrowf_core.models.lego import (PLAIN_KEY, PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
-                                      ExternalStorage, Lego, Link, Pipeline, PipelineInput, Port, Scalar, StacStorage,
-                                      Step, ToolLego, Value, chosen_format, fill, format_name, semver, value_problem)
+from pydantic import TypeAdapter, ValidationError
+
+from hydrowf_core.models.lego import (PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
+                                      ExternalStorage, JobName, Lego, Link, Pipeline, PipelineInput, Port, Scalar,
+                                      StacStorage, Step, ToolLego, Value, chosen_format, fill, format_name, k8s_name,
+                                      plain_key_parts, semver, value_problem)
 from hydrowf_core.registry.validate import data_source_problem
 
 FILE_TYPES = ("file", "directory")
@@ -173,10 +176,6 @@ class BadInputs(ValueError):
     """The run's input values don't fit the pipeline's inputs."""
 
 
-def k8s_name(name: str) -> str:
-    return name.replace("_", "-")
-
-
 def s3_key(url: object) -> str:
     if not isinstance(url, str) or not url.startswith("s3://") or url.count("/") < 3:
         raise BadInputs(f"{url!r}: a file, directory or dataset input is an s3://<bucket>/<key> URL")
@@ -250,7 +249,7 @@ def caller_read(where: str, url: object, reader: Reader | None) -> str:
     if not isinstance(url, str) or not url.startswith(f"s3://{reader.bucket}/"):
         raise BadInputs(f"{where}: a dataset input is an s3://{reader.bucket}/<key> URL")
     key = url[len(f"s3://{reader.bucket}/"):]
-    if not PLAIN_KEY.fullmatch(key) or any(part in ("", ".", "..") for part in key.removesuffix("/").split("/")):
+    if plain_key_parts(key) is None:
         raise BadInputs(f"{where}: {key!r} is not a plain key (A-Z a-z 0-9 . _ / -, no empty, . or .. part)")
     return key
 
@@ -413,7 +412,8 @@ def linked_prefix(run: str, step: str, owner: str | None = None) -> str:
     return f"{USERS_PREFIX}{owner}/runs/{run}/{step}" if owner else f"{run}/{step}"
 
 
-OWNER = re.compile(r"[A-Za-z0-9._-]+")      # a Keycloak sub (a UUID): one plain key part
+OWNER = re.compile(r"[A-Za-z0-9._-]{1,128}")    # a Keycloak sub (a UUID): one plain key part
+RUN_NAME_RULE = TypeAdapter(JobName)            # an owner's run name is a key part, and ProducedBy.job
 
 
 def keep_strategies(pipeline: Pipeline, tools: Mapping[tuple[str, str], ToolLego],
@@ -428,6 +428,8 @@ def keep_strategies(pipeline: Pipeline, tools: Mapping[tuple[str, str], ToolLego
         step_name, _, output = name.partition("/") if isinstance(name, str) else ("", "", "")
         step = steps.get(step_name)
         tool = tools.get(step.tool.key()) if step else None
+        if step and tool is None:                   # the step loop's refusal, not a 400 about keep
+            raise UnsupportedForArgo(f"step {step_name}: {step.tool.id}@{step.tool.version} is not a registered tool")
         port = next((p for p in tool.outputs if p.name == output), None) if tool else None
         if port is None or port.type not in FILE_TYPES:
             raise BadInputs(f"keep: {name!r} is not <step>/<output> naming a file or directory output of a step")
@@ -465,7 +467,7 @@ def linked_keys(template: dict, step: str, outputs: Iterable[str]) -> dict[tuple
     for artifact in template["outputs"]["artifacts"]:
         if artifact["name"] in names:
             key = artifact["s3"]["key"]
-            if not PLAIN_KEY.fullmatch(key) or any(p in ("", ".", "..") for p in key.removesuffix("/").split("/")):
+            if plain_key_parts(key) is None:
                 raise BadInputs(f"step {step}: output {names[artifact['name']]}'s key {key!r} is not a plain key "
                                 "(A-Z a-z 0-9 . _ / -), so a later step can't read it in place")
             found[(step, names[artifact["name"]])] = key
@@ -560,8 +562,11 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
     `reader` lets dataset ports read our bucket in place (Reader); without it such a pipeline is refused.
 
     `owner` (the user's id, one plain key part) stores every output under users/<owner>/runs/<run>/<step>/;
-    it needs `name`. `keep` ("<step>/<output>", BadInputs for one that isn't a step's file or directory
-    output) names the outputs that outlive the run.
+    it needs `name`, a DNS label (it is a key part, and the job in ProducedBy). `keep` ("<step>/<output>",
+    BadInputs for one that isn't a step's file or directory output) names the outputs that outlive the run;
+    it needs `owner`, so what is never collected is in the owner's space. Keys are by step name: `argo retry`
+    of a failed run writes a step's outputs to the same keys again, and an intermediate output collected when
+    the run failed (OnWorkflowCompletion) can't feed the retried steps.
 
     Deleting the workflow deletes its output artifacts and archived logs too (artifactGC). With
     `keep_days`, Argo deletes the workflow, and so its outputs, that many days after it finishes.
@@ -571,6 +576,12 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
             raise ValueError(f"owner {owner!r}: one plain key part (A-Z a-z 0-9 . _ -)")
         if not name:
             raise ValueError("an owner's run needs a name: its outputs are stored under users/<owner>/runs/<name>/")
+        try:
+            RUN_NAME_RULE.validate_python(name)
+        except ValidationError:
+            raise ValueError(f"an owner's run name {name!r}: a DNS label (a-z 0-9 -, at most 63)") from None
+    elif list(keep):
+        raise ValueError("keep needs an owner: what is never collected must be in the owner's space")
     elif name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/")):
         raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {name}/")
     if keep_days is not None and (isinstance(keep_days, bool) or not isinstance(keep_days, int)

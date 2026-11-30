@@ -64,6 +64,9 @@ def data_problem(data: DataLego, by_key: dict[tuple[str, str], Lego]) -> str | N
     if getattr(data, PLACE[driver]) is None:
         given = next(name for name in PLACE.values() if getattr(data, name) is not None)
         return f"{datatype.id} is {driver} data, which is at a `{PLACE[driver]}`, not a `{given}`"
+    if isinstance(datatype.storage, StacStorage) and datatype.storage.archive == "tgz" \
+            and not data.location.endswith(".tgz"):
+        return f"{datatype.id} keeps each copy as one .tgz, so its location ends in .tgz, not {data.location!r}"
     if isinstance(datatype.storage, IcebergStorage) and set(data.tables) != set(datatype.storage.tables):
         return (f"its tables {sorted(data.tables)} are not {datatype.id}'s "
                 f"{sorted(datatype.storage.tables)}")
