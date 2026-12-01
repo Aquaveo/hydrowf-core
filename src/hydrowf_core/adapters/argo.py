@@ -32,7 +32,8 @@ its argument list filled in (ToolLego.argv). File and directory ports become Arg
   only when it does (workflow/artifacts/s3/s3.go, v4.1.6), and a file's keeps its file name (its extension)
 - {run} in args and env becomes {{workflow.name}}, which Argo fills when the pod starts
 - an output that can be written in several formats (Port.formats) is written in the one its step chose
-  (Step.formats, else the first): {<output>_format} is that datatype's id, and its storage decides the
+  (Step.formats, else the first): {<output>_format} is that datatype's name (its id without the namespace:
+  a port's formats have distinct names), and its storage decides the
   archive. The workflow's hydrowf/formats annotation records each pipeline output's datatype as
   id@version, the version being the latest one at render time
 
@@ -55,7 +56,7 @@ from pydantic import TypeAdapter, ValidationError
 from hydrowf_core.models.lego import (PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
                                       ExternalStorage, JobName, Lego, Link, Pipeline, PipelineInput, Port, Scalar,
                                       StacStorage, Step, ToolLego, Value, chosen_format, fill, format_name, k8s_name,
-                                      plain_key_parts, semver, value_problem)
+                                      name_of, namespace_of, plain_key_parts, semver, value_problem)
 from hydrowf_core.registry.validate import data_source_problem
 
 FILE_TYPES = ("file", "directory")
@@ -77,7 +78,8 @@ LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?"
 LABEL_NAME = r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?"
 DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
 LABEL_KEY = re.compile(rf"(?:(?=[^/]{{1,253}}/){DNS_LABEL}(?:\.{DNS_LABEL})*/)?{LABEL_NAME}")   # [prefix/]name
-RESERVED_LABELS = ("hydrowf/pipeline", "hydrowf/version")       # render() sets these itself
+# render() sets these itself: a pipeline's id <ns>/<name> as two labels (a label value can't hold "/")
+RESERVED_LABELS = ("hydrowf/namespace", "hydrowf/pipeline", "hydrowf/version")
 
 
 READS_DIR = "/var/run/hydrowf"                 # in a step that reads in place: token/ and aws/ live here
@@ -496,7 +498,8 @@ def container_template(step: Step, tool: ToolLego, scalars: dict[str, Scalar | N
     reads in place; `gc`: output name -> its own artifact GC strategy."""
     formats = {p.name: chosen_format(step, p) for p in tool.outputs}
     runtime = {**scalars, "workdir": tool.workdir, "cpu": tool.cpu, "run": RUN_NAME,
-               **{format_name(p.name): formats[p.name] for p in tool.outputs if p.formats}}
+               # the tool is told the datatype's name (ngen-cng), not its id: tools don't know namespaces
+               **{format_name(p.name): name_of(formats[p.name]) for p in tool.outputs if p.formats}}
 
     def at(path: str) -> str:
         filled = fill(path, runtime)          # inputs may fill it: check what they made, not the template
@@ -554,10 +557,11 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
 
     `legos` must contain the steps' tools (registry.check has passed on them). `entrypoint(image)`
     gives the ENTRYPOINT of images whose tool leaves `command` empty. `name` names the workflow (the
-    caller's id for the run, e.g. a pygeoapi job id); without it Argo generates `<pipeline id>-xxxxx`.
+    caller's id for the run, e.g. a pygeoapi job id); without it Argo generates `<ns>-<name>-xxxxx` (the
+    API server cuts the prefix to 58 characters).
     Argo copies the name into a pod label, so keep it a DNS name of 63 characters or less.
     `labels` are the caller's own workflow labels (e.g. who submitted the run); they can't replace
-    hydrowf/pipeline or hydrowf/version.
+    hydrowf/namespace, hydrowf/pipeline (the pipeline id's two halves) or hydrowf/version.
 
     `reader` lets dataset ports read our bucket in place (Reader); without it such a pipeline is refused.
 
@@ -646,8 +650,9 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Workflow",
         "metadata": {
-            **({"name": name} if name else {"generateName": f"{pipeline.id}-"}),
-            "labels": {**extra, "hydrowf/pipeline": pipeline.id, "hydrowf/version": pipeline.version},
+            **({"name": name} if name else {"generateName": f"{pipeline.id.replace('/', '-')}-"}),
+            "labels": {**extra, "hydrowf/namespace": namespace_of(pipeline.id),
+                       "hydrowf/pipeline": name_of(pipeline.id), "hydrowf/version": pipeline.version},
             "annotations": {
                 "hydrowf/outputs": json.dumps(outputs),       # pipeline output -> task/artifact
                 "hydrowf/formats": json.dumps(formats),       # pipeline output -> datatype id@version

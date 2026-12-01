@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from hydrowf_core.models.lego import (DatatypeLego, Lego, Pipeline, PipelineInput, Port, ToolLego, anchored,
-                                      chosen_format)
+                                      chosen_format, ogc_id)
 
 S3_URI = r"^s3://[^/]+/.+"
 JSON_TYPES = {"string": "string", "int": "integer", "float": "number", "boolean": "boolean"}
@@ -105,7 +105,7 @@ def process_description(pipeline: Pipeline, legos: Iterable[Lego]) -> dict:
                          "description": describe(port, data_titles, chosen_format(steps[link.step], port))}
 
     return {
-        "id": pipeline.id,
+        "id": ogc_id(pipeline.id),                 # one URL path segment: hydrowf:ngiab-simulation
         "version": pipeline.version,
         "title": pipeline.title,
         "description": pipeline.description,

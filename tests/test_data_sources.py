@@ -12,16 +12,21 @@ from hydrowf_core.models import LEGOS, LegoRef, Pipeline, Port
 from hydrowf_core.registry import check
 
 URL = "https://noaa-nwm-retrospective-3-0-pds.s3.amazonaws.com/CONUS/zarr/chrtout.zarr"
-LOCATION = "platform/conus-gpkg/2.2.0/s1/conus_nextgen.gpkg"
+LOCATION = "platform/hydrowf/conus-gpkg/2.2.0/s1/conus_nextgen.gpkg"
+
+
+def ns(name):
+    """A test's short name as a lego id in the platform's namespace: hydrowf/gpkg -> hydrowf/gpkg."""
+    return name if "/" in name else f"hydrowf/{name}"
 
 
 def datatype(id, storage):
-    return {"kind": "datatype", "id": id, "version": "1.0.0", "title": id, "storage": storage}
+    return {"kind": "datatype", "id": ns(id), "version": "1.0.0", "title": id, "storage": storage}
 
 
 def data(id, version, type_id, **place):
-    return {"kind": "data", "id": id, "version": version, "title": id,
-            "type": {"id": type_id, "version": "1.0.0"}, **place}
+    return {"kind": "data", "id": ns(id), "version": version, "title": id,
+            "type": {"id": ns(type_id), "version": "1.0.0"}, **place}
 
 
 DATATYPES = {
@@ -39,12 +44,12 @@ TYPE_OF = {"nwm-retro": "nwm-zarr", "conus-gpkg": "gpkg", "hf-tables": "hf"}
 
 def reader(port_type, datatype_id, network=False):
     """A tool with one input `src` of `port_type` carrying `datatype_id`, passed as its only argument."""
-    port = {"name": "src", "type": port_type, "data": datatype_id}
+    port = {"name": "src", "type": port_type, "data": ns(datatype_id)}
     if port_type in ("file", "directory"):
         port["path"] = "in/src"
-    return {"kind": "tool", "id": "reader", "version": "0.1.0", "title": "r", "image": "busybox:1.36",
+    return {"kind": "tool", "id": "hydrowf/reader", "version": "0.1.0", "title": "r", "image": "busybox:1.36",
             "command": ["read"], "args": ["{src}"], "network": network, "inputs": [port],
-            "outputs": [{"name": "out", "type": "file", "data": "result", "path": "out.txt"}]}
+            "outputs": [{"name": "out", "type": "file", "data": "hydrowf/result", "path": "out.txt"}]}
 
 
 def registry(port_type, source, port_data=None, network=False, location=None, version="1.0.0"):
@@ -55,9 +60,9 @@ def registry(port_type, source, port_data=None, network=False, location=None, ve
     if location:
         found["conus-gpkg"]["location"] = location
     version = DATA[source]["version"] if source in DATA else version
-    pipeline = {"kind": "pipeline", "id": "p", "version": "0.1.0", "title": "p",
-                "steps": [{"name": "read", "tool": {"id": "reader", "version": "0.1.0"},
-                           "inputs": {"src": {"data": {"id": source, "version": version}}}}],
+    pipeline = {"kind": "pipeline", "id": "hydrowf/p", "version": "0.1.0", "title": "p",
+                "steps": [{"name": "read", "tool": {"id": "hydrowf/reader", "version": "0.1.0"},
+                           "inputs": {"src": {"data": {"id": ns(source), "version": version}}}}],
                 "outputs": {"out": {"step": "read", "output": "out"}}}
     tool = reader(port_type, port_data or TYPE_OF.get(source, source), network)
     return LEGOS.validate_python(list(DATATYPES.values()) + list(found.values()) + [tool, pipeline])
@@ -79,11 +84,11 @@ def task(workflow):
 
 
 @pytest.mark.parametrize("location", [
-    "conus.gpkg", "managed/conus-gpkg/2.2.0/x", "platform", "platform/conus-gpkg/2.2.0/", "platform/../users/x",
-    "platform//conus-gpkg/2.2.0/x", "platform/conus-gpkg/2.2.0/a b", "platform/{{x}}/2.2.0/x",
+    "conus.gpkg", "managed/conus-gpkg/2.2.0/x", "platform", "platform/hydrowf/conus-gpkg/2.2.0/", "platform/../users/x",
+    "platform//conus-gpkg/2.2.0/x", "platform/hydrowf/conus-gpkg/2.2.0/a b", "platform/{{x}}/2.2.0/x",
     "/platform/conus-gpkg/2.2.0/x", "platform/./conus-gpkg/2.2.0/x",
-    "users/u1/uploads/up1/x/y", "users/u1/other/a/b/c", "users/u1/data/conus-gpkg/2.2.0",
-    "users/u1/runs/j/s/", "platform/conus-gpkg/2.2.0",
+    "users/u1/uploads/up1/x/y", "users/u1/other/a/b/c", "users/u1/data/hydrowf/conus-gpkg/2.2.0",
+    "users/u1/runs/j/s/", "platform/hydrowf/conus-gpkg/2.2.0",
 ])
 def test_a_location_is_a_plain_key_where_hosted_data_lives(location):
     bad = copy.deepcopy(HOSTED)
@@ -93,8 +98,8 @@ def test_a_location_is_a_plain_key_where_hosted_data_lives(location):
 
 
 @pytest.mark.parametrize("location", [
-    "platform/conus-gpkg/2.2.0/s1/", "platform/conus-gpkg/2.2.0/s1/conus.gpkg",
-    "users/u1/data/conus-gpkg/2.2.0/s1/conus.gpkg", "users/u1/runs/job-1/subset/region/region.gpkg",
+    "platform/hydrowf/conus-gpkg/2.2.0/s1/", "platform/hydrowf/conus-gpkg/2.2.0/s1/conus.gpkg",
+    "users/u1/data/hydrowf/conus-gpkg/2.2.0/s1/conus.gpkg", "users/u1/runs/job-1/subset/region/region.gpkg",
 ])
 def test_a_location_may_be_platform_data_an_upload_or_a_jobs_output(location):
     ok = copy.deepcopy(HOSTED)
@@ -103,9 +108,9 @@ def test_a_location_may_be_platform_data_an_upload_or_a_jobs_output(location):
 
 
 @pytest.mark.parametrize("location, message", [
-    ("platform/other/2.2.0/s1/x", "platform data lives under platform/conus-gpkg/2.2.0/"),
-    ("platform/conus-gpkg/1.0.0/s1/x", "platform data lives under platform/conus-gpkg/2.2.0/"),
-    ("users/u1/data/other/2.2.0/s1/x", "uploaded data lives under users/<sub>/data/conus-gpkg/2.2.0/"),
+    ("platform/hydrowf/other/2.2.0/s1/x", "platform data lives under platform/hydrowf/conus-gpkg/2.2.0/"),
+    ("platform/hydrowf/conus-gpkg/1.0.0/s1/x", "platform data lives under platform/hydrowf/conus-gpkg/2.2.0/"),
+    ("users/u1/data/hydrowf/other/2.2.0/s1/x", "uploaded data lives under users/<sub>/data/hydrowf/conus-gpkg/2.2.0/"),
 ])
 def test_a_location_names_its_own_data_lego(location, message):
     bad = copy.deepcopy(HOSTED)
@@ -131,7 +136,7 @@ def test_data_needs_a_type_and_a_datatype_has_no_place():
 
 
 RUN_KEY = "users/u1/runs/job-1/subset/region/region.gpkg"
-PRODUCED = {"job": "job-1", "pipeline": {"id": "p", "version": "0.1.0"}, "step": "subset", "output": "region"}
+PRODUCED = {"job": "job-1", "pipeline": {"id": "hydrowf/p", "version": "0.1.0"}, "step": "subset", "output": "region"}
 
 
 def test_produced_by_maps_an_underscore_output_to_its_dashed_folder():
@@ -144,11 +149,11 @@ def test_produced_by_maps_an_underscore_output_to_its_dashed_folder():
 
 
 def test_a_copy_of_a_tgz_datatype_is_at_a_tgz_key():
-    legos = registry("directory", "conus-gpkg", location="platform/conus-gpkg/2.2.0/s1/conus.gpkg")
+    legos = registry("directory", "conus-gpkg", location="platform/hydrowf/conus-gpkg/2.2.0/s1/conus.gpkg")
     legos = [x.model_copy(update={"storage": x.storage.model_copy(update={"archive": "tgz"})})
-             if x.id == "gpkg" else x for x in legos]
-    assert ("data conus-gpkg@2.2.0: gpkg keeps each copy as one .tgz, so its location ends in .tgz, "
-            "not 'platform/conus-gpkg/2.2.0/s1/conus.gpkg'") in check(legos)
+             if x.id == "hydrowf/gpkg" else x for x in legos]
+    assert ("data hydrowf/conus-gpkg@2.2.0: hydrowf/gpkg keeps each copy as one .tgz, so its location ends in .tgz, "
+            "not 'platform/hydrowf/conus-gpkg/2.2.0/s1/conus.gpkg'") in check(legos)
 
 
 def test_produced_by_names_the_job_step_its_location_is_under():
@@ -168,7 +173,7 @@ def test_produced_by_must_agree_with_the_location(location, produced, message):
     bad = copy.deepcopy(HOSTED) | {"location": location, "produced_by": produced}
     if location is None:
         bad = {k: v for k, v in bad.items() if k != "location"}
-        bad |= {"type": {"id": "nwm-zarr", "version": "1.0.0"}, "url": URL}
+        bad |= {"type": {"id": "hydrowf/nwm-zarr", "version": "1.0.0"}, "url": URL}
     with pytest.raises(ValidationError, match=re.escape(message)):
         LEGOS.validate_python([bad])
 
@@ -216,43 +221,46 @@ def test_a_data_lego_feeds_the_ports_its_driver_serves(port_type, source, networ
 
 
 @pytest.mark.parametrize("port_type, source, port_data, network, message", [
-    ("dataset", "nwm-retro", None, False, "external data nwm-retro is read from the internet: "
-                                          "reader must declare network: true"),
-    ("file", "nwm-retro", None, True, "external data nwm-retro is read in place: it feeds a dataset port, "
+    ("dataset", "nwm-retro", None, False, "external data hydrowf/nwm-retro is read from the internet: "
+                                          "hydrowf/reader must declare network: true"),
+    ("file", "nwm-retro", None, True, "external data hydrowf/nwm-retro is read in place: it feeds a dataset port, "
                                       "not a file port"),
-    ("file", "result", None, False, "result@1.0.0 is not a registered data lego"),
-    ("file", "hf-tables", None, False, "iceberg data hf-tables is read in place: it feeds a dataset port, "
+    ("file", "result", None, False, "hydrowf/result@1.0.0 is not a registered data lego"),
+    ("file", "hf-tables", None, False, "iceberg data hydrowf/hf-tables is read in place: it feeds a dataset port, "
                                        "not a file port"),
-    ("file", "nwm-retro", "gpkg", False, "data nwm-retro is nwm-zarr, the port wants gpkg"),
+    ("file", "nwm-retro", "gpkg", False, "data hydrowf/nwm-retro is hydrowf/nwm-zarr, the port wants hydrowf/gpkg"),
     ("directory", "conus-gpkg", None, False,
-     f"data conus-gpkg is a file ({LOCATION}), the port wants a directory"),
+     f"data hydrowf/conus-gpkg is a file ({LOCATION}), the port wants a directory"),
 ], ids=["external-without-network", "external-to-file", "a-datatype-by-id", "iceberg-to-file", "other-datatype",
         "hosted-file-to-directory"])
 def test_a_data_lego_on_a_port_its_driver_cant_serve_is_a_problem(port_type, source, port_data, network, message):
-    assert check(registry(port_type, source, port_data, network)) == [f"pipeline p@0.1.0: step read.src: {message}"]
+    problems = check(registry(port_type, source, port_data, network))
+    assert problems == [f"pipeline hydrowf/p@0.1.0: step read.src: {message}"]
 
 
 @pytest.mark.parametrize("change, message", [
-    ({"type": LegoRef(id="gpkg", version="9.9.9")}, "type gpkg@9.9.9 is not a registered datatype"),
-    ({"type": LegoRef(id="nwm-retro", version="1.0.0")}, "type nwm-retro@1.0.0 is not a registered datatype"),
-    ({"type": LegoRef(id="nwm-zarr", version="1.0.0")}, "nwm-zarr is external data, which is at a `url`, "
-                                                        "not a `location`"),
+    ({"type": LegoRef(id="hydrowf/gpkg", version="9.9.9")}, "type hydrowf/gpkg@9.9.9 is not a registered datatype"),
+    ({"type": LegoRef(id="hydrowf/nwm-retro", version="1.0.0")},
+     "type hydrowf/nwm-retro@1.0.0 is not a registered datatype"),
+    ({"type": LegoRef(id="hydrowf/nwm-zarr", version="1.0.0")},
+     "hydrowf/nwm-zarr is external data, which is at a `url`, not a `location`"),
 ], ids=["missing-version", "data-as-type", "place-of-another-driver"])
 def test_a_data_lego_fits_its_datatype(change, message):
     legos = registry("file", "conus-gpkg")
-    legos = [x.model_copy(update=change) if x.id == "conus-gpkg" else x for x in legos]
-    assert f"data conus-gpkg@2.2.0: {message}" in check(legos)
+    legos = [x.model_copy(update=change) if x.id == "hydrowf/conus-gpkg" else x for x in legos]
+    assert f"data hydrowf/conus-gpkg@2.2.0: {message}" in check(legos)
 
 
 def test_iceberg_data_has_its_datatypes_tables():
     legos = registry("dataset", "hf-tables")
-    legos = [x.model_copy(update={"tables": {"network": "hf.network"}}) if x.id == "hf-tables" else x for x in legos]
-    assert "data hf-tables@1.0.0: its tables ['network'] are not hf's []" in check(legos)
+    legos = [x.model_copy(update={"tables": {"network": "hf.network"}}) if x.id == "hydrowf/hf-tables" else x
+             for x in legos]
+    assert "data hydrowf/hf-tables@1.0.0: its tables ['network'] are not hydrowf/hf's []" in check(legos)
 
 
 def test_a_port_names_a_datatype_not_data():
     legos = registry("file", "conus-gpkg", port_data="conus-gpkg")
-    assert "tool reader@0.1.0: port src: 'conus-gpkg' is not a registered datatype" in check(legos)
+    assert "tool hydrowf/reader@0.1.0: port src: 'hydrowf/conus-gpkg' is not a registered datatype" in check(legos)
 
 
 # ---- rendering
@@ -267,7 +275,7 @@ def test_external_data_gives_the_tool_its_url():
 
 @pytest.mark.parametrize("port_type, location", [
     ("file", LOCATION),
-    ("directory", "platform/conus-gpkg/2.2.0/s1/"),
+    ("directory", "platform/hydrowf/conus-gpkg/2.2.0/s1/"),
 ], ids=["file", "folder"])
 def test_hosted_data_is_staged_from_its_location(port_type, location):
     legos = registry(port_type, "conus-gpkg", location=location)
@@ -279,8 +287,8 @@ def test_hosted_data_is_staged_from_its_location(port_type, location):
 
 @pytest.mark.parametrize("port_type, source, port_data, network, message", [
     ("dataset", "nwm-retro", None, False, "reader must declare network: true"),
-    ("file", "nwm-retro", None, True, "external data nwm-retro is read in place: it feeds a dataset port"),
-    ("file", "nwm-retro", "gpkg", False, "data nwm-retro is nwm-zarr, the port wants gpkg"),
+    ("file", "nwm-retro", None, True, "external data hydrowf/nwm-retro is read in place: it feeds a dataset port"),
+    ("file", "nwm-retro", "gpkg", False, "data hydrowf/nwm-retro is hydrowf/nwm-zarr, the port wants hydrowf/gpkg"),
 ], ids=["external-without-network", "external-to-file", "other-datatype"])
 def test_render_refuses_what_check_refuses(port_type, source, port_data, network, message):
     legos = registry(port_type, source, port_data, network)     # render doesn't rely on check having run
@@ -290,44 +298,47 @@ def test_render_refuses_what_check_refuses(port_type, source, port_data, network
 
 @pytest.mark.parametrize("missing", ["nwm-retro", "nwm-zarr"])
 def test_an_unregistered_data_lego_or_datatype_is_never_rendered(missing):
-    legos = [x for x in registry("dataset", "nwm-retro", network=True) if x.id != missing]
-    message = ("nwm-retro@1.0.0 is not a registered data lego" if missing == "nwm-retro"
-               else "type nwm-zarr@1.0.0 is not a registered datatype")
+    legos = [x for x in registry("dataset", "nwm-retro", network=True) if x.id != ns(missing)]
+    message = ("hydrowf/nwm-retro@1.0.0 is not a registered data lego" if missing == "nwm-retro"
+               else "type hydrowf/nwm-zarr@1.0.0 is not a registered datatype")
     with pytest.raises(UnsupportedForArgo, match=re.escape(message)):
         render(pipeline_of(legos), legos, {})
 
 
 def test_iceberg_data_has_no_argo_driver_yet():
     legos = registry("dataset", "hf-tables")
-    with pytest.raises(UnsupportedForArgo, match="hf-tables is iceberg data: Argo has no driver for it"):
+    with pytest.raises(UnsupportedForArgo, match="hydrowf/hf-tables is iceberg data: Argo has no driver for it"):
         render(pipeline_of(legos), legos, {})
 
 
 def test_a_callers_dataset_input_is_an_s3_key_not_a_url_of_their_choosing():
     legos = registry("dataset", "nwm-retro", network=True)
-    pipeline = pipeline_of(legos).model_copy(update={"inputs": [Port(name="ds", type="dataset", data="nwm-zarr")]})
+    ds = Port(name="ds", type="dataset", data="hydrowf/nwm-zarr")
+    pipeline = pipeline_of(legos).model_copy(update={"inputs": [ds]})
     with pytest.raises(BadInputs, match="is an s3://<bucket>/<key> URL"):
         render(pipeline, legos, {"ds": "https://my-lab.org/data.zarr"})
 
 
 def test_check_reports_an_unregistered_data_lego():
-    legos = [x for x in registry("dataset", "nwm-retro", network=True) if x.id not in ("nwm-retro", "nwm-zarr")]
-    assert check(legos) == ["tool reader@0.1.0: port src: 'nwm-zarr' is not a registered datatype",
-                            "pipeline p@0.1.0: step read.src: nwm-retro@1.0.0 is not a registered data lego"]
+    legos = [x for x in registry("dataset", "nwm-retro", network=True)
+             if x.id not in ("hydrowf/nwm-retro", "hydrowf/nwm-zarr")]
+    assert check(legos) == ["tool hydrowf/reader@0.1.0: port src: 'hydrowf/nwm-zarr' is not a registered datatype",
+                            "pipeline hydrowf/p@0.1.0: step read.src: hydrowf/nwm-retro@1.0.0 is not a registered "
+                            "data lego"]
 
 
 def test_a_scalar_port_cant_take_a_data_lego():
     legos = registry("dataset", "nwm-retro", network=True)
-    tool = next(x for x in legos if x.id == "reader")
+    tool = next(x for x in legos if x.id == "hydrowf/reader")
     tool = tool.model_copy(update={"inputs": [Port(name="src", type="string")]})
-    legos = [tool if x.id == "reader" else x for x in legos]
-    assert check(legos) == ["pipeline p@0.1.0: step read.src: a string port can't take a data lego"]
+    legos = [tool if x.id == "hydrowf/reader" else x for x in legos]
+    assert check(legos) == ["pipeline hydrowf/p@0.1.0: step read.src: a string port can't take a data lego"]
 
 
 def test_an_external_url_reaches_env_as_is():
     legos = registry("dataset", "nwm-retro", network=True)
-    tool = next(x for x in legos if x.id == "reader").model_copy(update={"args": [], "env": {"SRC": "{src}"}})
-    legos = [tool if x.id == "reader" else x for x in legos]
+    tool = next(x for x in legos if x.id == "hydrowf/reader").model_copy(update={"args": [], "env": {"SRC": "{src}"}})
+    legos = [tool if x.id == "hydrowf/reader" else x for x in legos]
     container = step_template(render(pipeline_of(legos), legos, {}))["container"]
     assert container["env"] == [{"name": "SRC", "value": URL}]
 
@@ -358,7 +369,7 @@ def test_control_characters_are_refused_before_the_host_is_read(url):
 
 @pytest.mark.parametrize("field, value", [
     ("url", "https://example.org/" + "a" * 2048),
-    ("location", "platform/conus-gpkg/2.2.0/" + "a" * 1024),
+    ("location", "platform/hydrowf/conus-gpkg/2.2.0/" + "a" * 1024),
 ])
 def test_urls_and_locations_have_a_length_limit(field, value):
     bad = copy.deepcopy(EXTERNAL if field == "url" else HOSTED) | {field: value}

@@ -61,7 +61,7 @@ def test_cycles_are_rejected(change):
 # ---- checks that need the other legos (hydrowf_core.registry.check)
 
 @pytest.mark.parametrize("change, message", [
-    (lambda p: step(p, "subset").update(tool={"id": "hydrofabric-subset", "version": "9.9.9"}),
+    (lambda p: step(p, "subset").update(tool={"id": "hydrowf/hydrofabric-subset", "version": "9.9.9"}),
      "hydrofabric-subset@9.9.9 is not a registered tool"),
     (lambda p: step(p, "preprocess")["inputs"].pop("start_date"), "required input 'start_date' is not connected"),
     (lambda p: step(p, "preprocess")["inputs"].update(extra={"value": 1}), "has no input 'extra'"),
@@ -70,10 +70,10 @@ def test_cycles_are_rejected(change):
     (lambda p: step(p, "preprocess")["inputs"].update(hydrofabric={"step": "subset", "output": "nope"}),
      "has no output 'nope'"),
     (lambda p: step(p, "preprocess")["inputs"].update(feature={"step": "subset", "output": "region"}),
-     "subset.region is file of hydrofabric-gpkg, the port wants string"),
+     "subset.region is file of hydrowf/hydrofabric-gpkg, the port wants string"),
     (lambda p: step(p, "preprocess")["inputs"].update(
-        hydrofabric={"data": {"id": "hydrofabric-v2.2", "version": "1.0.0"}}),
-     "data hydrofabric-v2.2 is hydrofabric, the port wants hydrofabric-gpkg"),
+        hydrofabric={"data": {"id": "hydrowf/hydrofabric-v2.2", "version": "1.0.0"}}),
+     "data hydrowf/hydrofabric-v2.2 is hydrowf/hydrofabric, the port wants hydrowf/hydrofabric-gpkg"),
     (lambda p: p["outputs"].update(run={"step": "preprocess", "output": "nope"}), "has no output 'nope'"),
 ])
 def test_registry_check_reports_mismatches(change, message):
@@ -85,15 +85,16 @@ def test_registry_check_reports_mismatches(change, message):
 
 def test_unknown_datatype_on_a_tool_port_is_reported():
     raw, _ = registry()
-    raw = [x for x in raw if x.get("id") != "hydrofabric-graph"]
+    raw = [x for x in raw if x.get("id") != "hydrowf/hydrofabric-graph"]
     assert check(LEGOS.validate_python(raw)) == [
-        "tool ngiab-preprocess@4.9.5: port hydrofabric_graph: 'hydrofabric-graph' is not a registered datatype"]
+        "tool hydrowf/ngiab-preprocess@4.9.5: port hydrofabric_graph: 'hydrowf/hydrofabric-graph' "
+        "is not a registered datatype"]
 
 
 def test_a_pipeline_default_must_fit_the_pattern_of_the_tool_port_it_feeds():
     raw = copy.deepcopy(RAW)
-    to_cng = next(x for x in raw if x.get("id") == "ngiab-to-cng")
+    to_cng = next(x for x in raw if x.get("id") == "hydrowf/ngiab-to-cng")
     next(p for p in to_cng["inputs"] if p["name"] == "configuration_name")["pattern"] = "[a-z]+"   # "ngiab" fits
     assert check(LEGOS.validate_python(raw)) == [
-        "pipeline ngiab-simulation@0.1.0: step to-cng.configuration_name: pipeline input "
+        "pipeline hydrowf/ngiab-simulation@0.1.0: step to-cng.configuration_name: pipeline input "
         "configuration_name's default 'ngiab_cfe_default' does not match [a-z]+"]

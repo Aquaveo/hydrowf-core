@@ -11,7 +11,7 @@ from hydrowf_core.models.lego import fill, value_problem
 FIXTURE = LEGOS.validate_python(yaml.safe_load((Path(__file__).parent / "fixtures" / "legos.yaml").read_text()))
 TOOLS = {x.id: x for x in FIXTURE if isinstance(x, ToolLego)}
 
-TOOL = {"kind": "tool", "id": "t", "version": "0.1.0", "title": "t", "image": "busybox:1.36"}
+TOOL = {"kind": "tool", "id": "hydrowf/t", "version": "0.1.0", "title": "t", "image": "busybox:1.36"}
 
 
 def port(name, type_="string", **extra):
@@ -31,12 +31,12 @@ def values(tool, **given):
     ({**TOOL, "command": ["run", "{x}"]}, "placeholders go in `args`"),
     ({**TOOL, "inputs": [port("x"), port("x")]}, "input names must be unique"),
     ({**TOOL, "inputs": [port("cpu", "int")]}, "reserved for the runtime"),
-    ({**TOOL, "outputs": [port("o", "directory", data="d")]}, "a directory output needs a `path`"),
+    ({**TOOL, "outputs": [port("o", "directory", data="hydrowf/d")]}, "a directory output needs a `path`"),
     ({**TOOL, "inputs": [port("s", path="x")]}, "only file/directory ports have a `path`"),
-    ({**TOOL, "inputs": [port("f", "file", data="d", path="/etc/passwd")]}, "must be a relative path"),
+    ({**TOOL, "inputs": [port("f", "file", data="hydrowf/d", path="/etc/passwd")]}, "must be a relative path"),
     ({**TOOL, "files": {"a/../../x": ""}}, "'..' is not allowed"),
     ({**TOOL, "workdir": "work"}, "must be an absolute path"),
-    ({**TOOL, "inputs": [port("f", "file", data="d", default="x")]}, "file port can't take a constant"),
+    ({**TOOL, "inputs": [port("f", "file", data="hydrowf/d", default="x")]}, "file port can't take a constant"),
     ({**TOOL, "inputs": [port("n", "int", default="6")]}, "'6' is not a int"),
     ({**TOOL, "inputs": [port("s", "enum", symbols=["a"], default="b")]}, "'b' is not one of"),
     ({**TOOL, "inputs": [port("n", "int", pattern=r"\d+")]}, "only string ports have a `pattern`"),
@@ -46,7 +46,7 @@ def values(tool, **given):
     ({**TOOL, "inputs": [port("s", pattern="(?P<n>a)")]}, r"the only \(\? group is \(\?:"),  # named group
     ({**TOOL, "inputs": [port("s", pattern="a)|(b")]}, "is not one pydantic's regex engine takes"),  # unbalanced
     ({**TOOL, "inputs": [port("s", pattern=r"gage-\d+", default="cat-1")]}, r"default 'cat-1' does not match"),
-    ({**TOOL, "outputs": [port("o", "file", data="d", path="{run}.txt")]},
+    ({**TOOL, "outputs": [port("o", "file", data="hydrowf/d", path="{run}.txt")]},
      r"\{run\} is only known when the run starts"),
     ({**TOOL, "files": {"{run}/marker": ""}}, r"files .*\{run\} is only known when the run starts"),
     ({**TOOL, "files": {"{nope}/marker": ""}}, r"files .*\{nope\} is not an input"),
@@ -74,7 +74,7 @@ DATES = {"feature": "gage-01646500", "start_date": "2020-01-01", "end_date": "20
 
 
 def test_argv_drops_groups_whose_input_is_unset():
-    tool = TOOLS["ngiab-preprocess"]
+    tool = TOOLS["hydrowf/ngiab-preprocess"]
     assert tool.argv(values(tool, **DATES)) == [
         "--output_root", "/work", "-o", "/work/ngen-run", "-s", "-f", "-r",
         "-i", "gage-01646500", "--start_date", "2020-01-01", "--end_date", "2020-01-31",
@@ -82,14 +82,14 @@ def test_argv_drops_groups_whose_input_is_unset():
 
 
 def test_argv_keeps_groups_whose_input_is_set():
-    tool = TOOLS["ngiab-preprocess"]
+    tool = TOOLS["hydrowf/ngiab-preprocess"]
     argv = tool.argv(values(tool, **DATES, model="lstm", nwm_gw=True))
     assert argv[argv.index("2020-01-31") + 1] == "--lstm"
     assert argv[argv.index("nexus") + 1] == "--nwm_gw"
 
 
 def test_argv_fills_runtime_values():
-    tool = TOOLS["ngiab-run"]
+    tool = TOOLS["hydrowf/ngiab-run"]
     assert tool.argv(values(tool, ngen_run="/work/ngen-run")) == ["/work/ngen-run", "auto", "4", "local"]
 
 

@@ -77,7 +77,7 @@ def while_run_is(phase):
 def test_submit_sends_the_rendered_workflow_unchanged():
     workflow = yaml.safe_load((FIXTURES / "ngiab-simulation.yaml").read_text())
     rt = runtime()
-    assert rt.submit(workflow) == "ngiab-simulation-abc12"
+    assert rt.submit(workflow) == "hydrowf-ngiab-simulation-abc12"
     [(request, namespace)] = rt.service.created
     assert namespace == "argo"
     assert request.workflow.model_dump(mode="json", by_alias=True, exclude_none=True) == workflow
@@ -166,8 +166,8 @@ def test_list_returns_every_hydrowf_run_newest_first():
 
 def test_list_of_one_pipeline():
     rt = runtime(listed=older_and_newer())
-    rt.list("ngiab-simulation")
-    assert rt.service.list_calls == [("argo", "hydrowf/pipeline=ngiab-simulation")]
+    rt.list("hydrowf/ngiab-simulation")
+    assert rt.service.list_calls == [("argo", "hydrowf/namespace=hydrowf,hydrowf/pipeline=ngiab-simulation")]
 
 
 def test_list_of_one_callers_runs():

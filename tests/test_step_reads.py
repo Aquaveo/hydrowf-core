@@ -25,7 +25,7 @@ def managed_on_a_dataset_port():
 def caller_dataset_input():
     legos = registry("dataset", "nwm-retro", network=True)
     raw = pipeline_of(legos).model_dump(mode="json")
-    raw["inputs"] = [{"name": "ds", "type": "dataset", "data": "nwm-zarr"}]
+    raw["inputs"] = [{"name": "ds", "type": "dataset", "data": "hydrowf/nwm-zarr"}]
     raw["steps"][0]["inputs"]["src"] = {"input": "ds"}                 # the caller's s3:// key, not the URL
     return Pipeline.model_validate(raw), legos
 
@@ -73,8 +73,8 @@ def test_the_step_fetches_its_keys_before_the_tool_starts():
 
 
 def tool_with_env(legos, env):
-    tool = next(x for x in legos if x.id == "reader").model_copy(update={"env": env})
-    return [tool if x.id == "reader" else x for x in legos]
+    tool = next(x for x in legos if x.id == "hydrowf/reader").model_copy(update={"env": env})
+    return [tool if x.id == "hydrowf/reader" else x for x in legos]
 
 
 def test_the_tool_finds_the_keys_and_cannot_change_them():
@@ -183,14 +183,15 @@ def test_a_constant_never_feeds_a_dataset_port():
 
 def test_two_reads_in_one_step_and_reads_per_step():
     pipeline, legos = caller_dataset_input()
-    tool = next(x for x in legos if x.id == "reader")
+    tool = next(x for x in legos if x.id == "hydrowf/reader")
     raw_tool = tool.model_dump(mode="json")
-    raw_tool["id"] = "reader2"
-    raw_tool["inputs"].append({"name": "hf", "type": "dataset", "data": "gpkg"})
+    raw_tool["id"] = "hydrowf/reader2"
+    raw_tool["inputs"].append({"name": "hf", "type": "dataset", "data": "hydrowf/gpkg"})
     raw_tool["args"] = ["{src}", "{hf}"]
     raw = pipeline.model_dump(mode="json")
-    raw["steps"] = [{**raw["steps"][0], "tool": {"id": "reader2", "version": "0.1.0"},
-                     "inputs": {"src": {"input": "ds"}, "hf": {"data": {"id": "conus-gpkg", "version": "2.2.0"}}}},
+    raw["steps"] = [{**raw["steps"][0], "tool": {"id": "hydrowf/reader2", "version": "0.1.0"},
+                     "inputs": {"src": {"input": "ds"},
+                                "hf": {"data": {"id": "hydrowf/conus-gpkg", "version": "2.2.0"}}}},
                     {**raw["steps"][0], "name": "again"}]
     raw["outputs"] = {"out": {"step": "read", "output": "out"}}
     legos = legos + [type(tool).model_validate(raw_tool)]
@@ -220,14 +221,14 @@ def test_https_s3_tells_gdal_to_use_https():
 
 def test_a_step_that_reads_in_place_cannot_also_read_another_s3_bucket():
     pipeline, legos = caller_dataset_input()
-    tool = next(x for x in legos if x.id == "reader").model_dump(mode="json")
-    tool.update(id="reader3", network=True, args=["{src}", "{nwm}"])
-    tool["inputs"].append({"name": "nwm", "type": "dataset", "data": "nwm-zarr"})
-    external = next(x for x in legos if x.id == "nwm-retro").model_dump(mode="json")
+    tool = next(x for x in legos if x.id == "hydrowf/reader").model_dump(mode="json")
+    tool.update(id="hydrowf/reader3", network=True, args=["{src}", "{nwm}"])
+    tool["inputs"].append({"name": "nwm", "type": "dataset", "data": "hydrowf/nwm-zarr"})
+    external = next(x for x in legos if x.id == "hydrowf/nwm-retro").model_dump(mode="json")
     external["url"] = "s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/chrtout.zarr"
     raw = pipeline.model_dump(mode="json")
-    raw["steps"][0]["tool"] = {"id": "reader3", "version": "0.1.0"}
-    raw["steps"][0]["inputs"]["nwm"] = {"data": {"id": "nwm-retro", "version": "1.0.0"}}
-    legos = [x for x in legos if x.id != "nwm-retro"] + LEGOS.validate_python([tool, external])
+    raw["steps"][0]["tool"] = {"id": "hydrowf/reader3", "version": "0.1.0"}
+    raw["steps"][0]["inputs"]["nwm"] = {"data": {"id": "hydrowf/nwm-retro", "version": "1.0.0"}}
+    legos = [x for x in legos if x.id != "hydrowf/nwm-retro"] + LEGOS.validate_python([tool, external])
     with pytest.raises(UnsupportedForArgo, match="can't also read another s3:// bucket"):
         render(Pipeline.model_validate(raw), legos, {"ds": JOB_OUTPUT}, reader=READER)

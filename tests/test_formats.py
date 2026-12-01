@@ -11,38 +11,43 @@ from hydrowf_core.models import LEGOS, Pipeline
 from hydrowf_core.registry import check
 
 
+def ns(name):
+    """A test's short name as a lego id in the platform's namespace: cng -> hydrowf/cng."""
+    return name if "/" in name else f"hydrowf/{name}"
+
+
 def data(id, archive="none", version="1.0.0", title=None):
-    return {"kind": "datatype", "id": id, "version": version, "title": title or id,
+    return {"kind": "datatype", "id": ns(id), "version": version, "title": title or id,
             "storage": {"driver": "stac", "format": "other", "archive": archive}}
 
 
 def tool(id, **extra):
-    return {"kind": "tool", "id": id, "version": "0.1.0", "title": id, "image": "busybox:1.36",
+    return {"kind": "tool", "id": ns(id), "version": "0.1.0", "title": id, "image": "busybox:1.36",
             "command": [id], **extra}
 
 
-TWO = ["cng", "teehr"]                    # the two formats writer can write
+TWO = ["hydrowf/cng", "hydrowf/teehr"]                    # the two formats writer can write
 VERBOSE = {"name": "verbose", "type": "boolean", "default": False}
 
 # model-run writes its native format only; writer can write two (cng and teehr); evaluate reads teehr
 WRITER = tool("writer", args=["{run_dir}", "--out", "{workdir}/out", "--format", "{out_format}"],
-              inputs=[{"name": "run_dir", "type": "directory", "data": "native"}],
+              inputs=[{"name": "run_dir", "type": "directory", "data": "hydrowf/native"}],
               outputs=[{"name": "out", "type": "directory", "formats": TWO, "path": "out"}])
 BASE = [
     data("native", archive="tgz"), data("cng", archive="tgz", title="Cloud-native files"),
     data("teehr", title="TEEHR time series"),
-    tool("model-run", outputs=[{"name": "run_dir", "type": "directory", "data": "native", "path": "run"}]),
+    tool("model-run", outputs=[{"name": "run_dir", "type": "directory", "data": "hydrowf/native", "path": "run"}]),
     WRITER,
-    tool("evaluate", args=["{series}"], inputs=[{"name": "series", "type": "directory", "data": "teehr"}],
-         outputs=[{"name": "metrics", "type": "file", "data": "cng", "path": "metrics.parquet"}]),
+    tool("evaluate", args=["{series}"], inputs=[{"name": "series", "type": "directory", "data": "hydrowf/teehr"}],
+         outputs=[{"name": "metrics", "type": "file", "data": "hydrowf/cng", "path": "metrics.parquet"}]),
 ]
 PIPELINE = {
-    "kind": "pipeline", "id": "simulate-evaluate", "version": "0.1.0", "title": "p",
+    "kind": "pipeline", "id": "hydrowf/simulate-evaluate", "version": "0.1.0", "title": "p",
     "steps": [
-        {"name": "run", "tool": {"id": "model-run", "version": "0.1.0"}},
-        {"name": "write", "tool": {"id": "writer", "version": "0.1.0"},
-         "inputs": {"run_dir": {"step": "run", "output": "run_dir"}}, "formats": {"out": "teehr"}},
-        {"name": "eval", "tool": {"id": "evaluate", "version": "0.1.0"},
+        {"name": "run", "tool": {"id": "hydrowf/model-run", "version": "0.1.0"}},
+        {"name": "write", "tool": {"id": "hydrowf/writer", "version": "0.1.0"},
+         "inputs": {"run_dir": {"step": "run", "output": "run_dir"}}, "formats": {"out": "hydrowf/teehr"}},
+        {"name": "eval", "tool": {"id": "hydrowf/evaluate", "version": "0.1.0"},
          "inputs": {"series": {"step": "write", "output": "out"}}},
     ],
     "outputs": {"series": {"step": "write", "output": "out"}, "metrics": {"step": "eval", "output": "metrics"}},
@@ -75,9 +80,12 @@ def output(name="out", **extra):
 
 
 @pytest.mark.parametrize("bad, message", [
-    (tool("t", outputs=[output(formats=["cng"])], args=["{out_format}"]), "at least two different"),
-    (tool("t", outputs=[output(formats=["cng", "cng"])], args=["{out_format}"]), "at least two different"),
-    (tool("t", outputs=[output(data="cng", formats=TWO)], args=["{out_format}"]),
+    (tool("t", outputs=[output(formats=["hydrowf/cng"])], args=["{out_format}"]), "at least two different"),
+    (tool("t", outputs=[output(formats=["hydrowf/cng", "hydrowf/cng"])], args=["{out_format}"]),
+     "at least two different"),
+    (tool("t", outputs=[output(formats=["hydrowf/cng", "alice/cng"])], args=["{out_format}"]),
+     "two datatypes of one name"),                          # the tool is told the name only
+    (tool("t", outputs=[output(data="hydrowf/cng", formats=TWO)], args=["{out_format}"]),
      "`formats` replaces `data`"),
     (tool("t", outputs=[{"name": "n", "type": "string", "formats": TWO}]),
      "only file/directory ports list `formats`"),
@@ -93,7 +101,7 @@ def output(name="out", **extra):
           args=[{"when": "verbose", "args": ["--format", "{out_format}"]}]),           # dropped when verbose is false
      r"pass \{out_format\} in args \(not only in a group\)"),
     (tool("t", outputs=[output(formats=TWO)], args=["{out_format}"],
-          inputs=[{"name": "i", "type": "directory", "data": "cng", "path": "in/{out_format}"}]),
+          inputs=[{"name": "i", "type": "directory", "data": "hydrowf/cng", "path": "in/{out_format}"}]),
      r"i path .*\{out_format\} is chosen by the pipeline"),
     (tool("t", outputs=[output(formats=TWO)], args=["{out_format}"], files={"{out_format}/x": ""}),
      r"files .*\{out_format\} is chosen by the pipeline"),
@@ -134,32 +142,34 @@ def test_a_step_that_chose_teehr_feeds_a_port_that_wants_teehr():
 
 def test_without_a_choice_the_first_format_is_written_and_wiring_follows_it():
     problems = check(legos(without_choice()))
-    assert problems == ["pipeline simulate-evaluate@0.1.0: step eval.series: write.out is directory of cng, "
-                        "the port wants directory of teehr"]
+    assert problems == ["pipeline hydrowf/simulate-evaluate@0.1.0: step eval.series: write.out is directory of "
+                        "hydrowf/cng, the port wants directory of hydrowf/teehr"]
 
 
 @pytest.mark.parametrize("formats, message, written", [
-    ({"nope": "teehr"}, "formats: writer has no output 'nope'", "cng"),                  # out: the first
-    ({"out": "native"}, "formats: output 'out' of writer writes cng, teehr, not 'native'", "native"),
+    ({"nope": "hydrowf/teehr"}, "formats: hydrowf/writer has no output 'nope'", "hydrowf/cng"),   # out: the first
+    ({"out": "hydrowf/native"}, "formats: output 'out' of hydrowf/writer writes hydrowf/cng, hydrowf/teehr, "
+                                "not 'hydrowf/native'", "hydrowf/native"),
 ], ids=["unknown-output", "not-listed"])
 def test_a_step_can_only_choose_a_listed_format(formats, message, written):
     p = copy.deepcopy(PIPELINE)
     p["steps"][1]["formats"] = formats
-    wiring = (f"pipeline simulate-evaluate@0.1.0: step eval.series: write.out is directory of {written}, "
-              "the port wants directory of teehr")
-    assert check(legos(p)) == [f"pipeline simulate-evaluate@0.1.0: step write: {message}", wiring]
+    wiring = (f"pipeline hydrowf/simulate-evaluate@0.1.0: step eval.series: write.out is directory of {written}, "
+              "the port wants directory of hydrowf/teehr")
+    assert check(legos(p)) == [f"pipeline hydrowf/simulate-evaluate@0.1.0: step write: {message}", wiring]
 
 
 def test_a_one_format_output_offers_no_choice():
     p = copy.deepcopy(PIPELINE)
-    p["steps"][0]["formats"] = {"run_dir": "native"}
-    assert check(legos(p)) == ["pipeline simulate-evaluate@0.1.0: step run: formats: output 'run_dir' of "
-                               "model-run has one format, 'native'"]
+    p["steps"][0]["formats"] = {"run_dir": "hydrowf/native"}
+    assert check(legos(p)) == ["pipeline hydrowf/simulate-evaluate@0.1.0: step run: formats: output 'run_dir' of "
+                               "hydrowf/model-run has one format, 'hydrowf/native'"]
 
 
 def test_every_format_must_be_a_registered_datatype():
-    found = legos(extra=[tool("t", outputs=[output(formats=["cng", "ghost"])], args=["{out_format}"])])
-    assert check(found) == ["tool t@0.1.0: port out: 'ghost' is not a registered datatype"]
+    found = legos(extra=[tool("t", outputs=[output(formats=["hydrowf/cng", "hydrowf/ghost"])],
+                              args=["{out_format}"])])
+    assert check(found) == ["tool hydrowf/t@0.1.0: port out: 'hydrowf/ghost' is not a registered datatype"]
 
 
 # ---- rendering
@@ -190,7 +200,7 @@ def test_the_chosen_formats_storage_decides_the_archive():
 def test_the_workflow_records_each_outputs_data_lego_and_its_latest_version():
     found = legos(extra=[data("teehr", version="1.10.0"), data("teehr", version="1.9.0")])
     annotation = render(pipeline_of(found), found, {})["metadata"]["annotations"]["hydrowf/formats"]
-    assert json.loads(annotation) == {"series": "teehr@1.10.0", "metrics": "cng@1.0.0"}
+    assert json.loads(annotation) == {"series": "hydrowf/teehr@1.10.0", "metrics": "hydrowf/cng@1.0.0"}
     assert output_formats(pipeline_of(found), found) == json.loads(annotation)
 
 
@@ -202,19 +212,20 @@ def test_the_process_description_names_the_chosen_format():
 
 
 def test_the_env_gets_the_chosen_format_too():
-    env_writer = {**copy.deepcopy(WRITER), "id": "env-writer", "args": ["{run_dir}"], "env": {"FORMAT": "{out_format}"}}
+    env_writer = {**copy.deepcopy(WRITER), "id": "hydrowf/env-writer", "args": ["{run_dir}"],
+                  "env": {"FORMAT": "{out_format}"}}
     p = copy.deepcopy(PIPELINE)
-    p["steps"][1]["tool"]["id"] = "env-writer"
+    p["steps"][1]["tool"]["id"] = "hydrowf/env-writer"
     found = legos(p, extra=[env_writer])
     assert template(render(pipeline_of(found), found, {}), "write")["container"]["env"] == [
         {"name": "FORMAT", "value": "teehr"}]
 
 
 def test_a_multi_format_file_output_is_stored_as_its_chosen_format():
-    file_writer = {**copy.deepcopy(WRITER), "id": "file-writer",
+    file_writer = {**copy.deepcopy(WRITER), "id": "hydrowf/file-writer",
                    "outputs": [{"name": "out", "type": "file", "formats": TWO, "path": "out/series.parquet"}]}
     p = copy.deepcopy(PIPELINE)
-    p["steps"][1]["tool"]["id"] = "file-writer"
+    p["steps"][1]["tool"]["id"] = "hydrowf/file-writer"
     del p["steps"][2]                                       # evaluate wants a directory
     del p["outputs"]["metrics"]
     found = legos(p, extra=[file_writer])
@@ -225,15 +236,15 @@ def test_a_multi_format_file_output_is_stored_as_its_chosen_format():
 
 def test_an_output_whose_tool_or_data_is_unknown_is_left_out_of_the_annotation():
     found = legos()
-    no_teehr = [x for x in found if x.id != "teehr"]
-    assert output_formats(pipeline_of(found), no_teehr) == {"metrics": "cng@1.0.0"}
-    no_evaluate = [x for x in found if x.id != "evaluate"]
-    assert output_formats(pipeline_of(found), no_evaluate) == {"series": "teehr@1.0.0"}
+    no_teehr = [x for x in found if x.id != "hydrowf/teehr"]
+    assert output_formats(pipeline_of(found), no_teehr) == {"metrics": "hydrowf/cng@1.0.0"}
+    no_evaluate = [x for x in found if x.id != "hydrowf/evaluate"]
+    assert output_formats(pipeline_of(found), no_evaluate) == {"series": "hydrowf/teehr@1.0.0"}
 
 
 def test_the_annotation_and_the_archive_come_from_the_same_version():
-    newest = {"kind": "datatype", "id": "teehr", "version": "2.0.0", "title": "t",
+    newest = {"kind": "datatype", "id": "hydrowf/teehr", "version": "2.0.0", "title": "t",
               "storage": {"driver": "iceberg", "tables": {}}}
     found = legos(extra=[newest])
-    assert output_formats(pipeline_of(found), found)["series"] == "teehr@2.0.0"
-    assert "teehr" not in output_archives(found)            # its latest isn't STAC: stored as files
+    assert output_formats(pipeline_of(found), found)["series"] == "hydrowf/teehr@2.0.0"
+    assert "hydrowf/teehr" not in output_archives(found)            # its latest isn't STAC: stored as files
