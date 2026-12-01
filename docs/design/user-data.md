@@ -256,7 +256,9 @@ immutable. A kept output may be published once (a second publish of the same loc
    published key.
 3. `POST /data/uploads/{upload id}/publish` (token) with `{id, version, title, type, description?,
    visibility?, extent?, file?, for?}` (the same verb as publishing a kept output, 4.2):
-   - checks the upload is non-empty and the caller's usage after it is within quota;
+   - checks the upload is non-empty and the caller isn't past their quota, on a usage listed afresh (the
+     upload is counted already: publishing moves it to `data/`, so being at the quota is fine; never checked
+     for `{"for": "platform"}`);
    - builds `location: users/<sub>/data/<id>/<version>/<copy id>/[file]` and `owner`; `type` is a `stac`
      datatype;
    - validates it (hydrowf-core) before anything is read, copies server-side (multipart for large objects),
@@ -312,36 +314,57 @@ a location can make a run read it.
 
 ### 6.3 Quota
 
-- Usage is the size of everything under `users/<sub>/` (one listing, summed), cached per user for a
-  minute. `platform/` has no quota.
-- `quota.gb: 50` in the manager config. Over it: new upload keys, publishes and executions are refused (413,
-  "you're using N of 50 GB"), with what is using the space. Evicting old jobs to make room is #24372.
-- `GET /data/usage`: the caller's usage by part (runs, kept, uploads).
+- Usage is the size of everything under `users/<sub>/` (one listing with the reader keys, summed), cached per
+  user for a minute. `platform/` has no quota. Deleting data, dismissing a job and publishing an upload drop
+  the cached usage; a listing that one of them overtook is never cached.
+- `quota.gb: 50` in the manager config (it needs `downloads`, whose keys list the sizes). At it, new upload
+  keys and executions are refused (413, "you're using N of 50 GB (runs …, data …, uploads …)"); publishing an
+  upload only past it (5). Publishing a kept output adds no bytes and isn't refused. A bucket that can't be
+  listed refuses (503), never passes. Evicting old jobs to make room is #24372.
+- `GET /data/usage`: the caller's usage by part, in bytes: `runs`, `data`, `uploads` (the bucket's folders;
+  kept outputs are under `runs/`, telling them apart would need Argo per job), `other`, `total`, `quota`.
 
 ### 6.4 Delete and withdraw
 
-`DELETE /data/{id}/{version}` (owner):
+`DELETE /data/{id}/{version}` (owner). Every decision here reads the registry now with the caller's token,
+never /ogc's snapshot (up to `ttl` old):
 
-1. The registry marks the version **withdrawn** (a new column, `withdrawn_at`; the row and its body stay,
+1. hydrowf-ogc reads the lego as stored (a withdrawn one answers too, so a retry finds its location). Refused
+   before anything changes: a body for another id or version than asked, a location under someone else's
+   `users/<sub>/` or platform data for a caller outside `tool-authors` (502), a kept output whose job still
+   runs (409).
+2. The registry marks the version **withdrawn** (a new column, `withdrawn_at`; the row and its body stay,
    so past jobs and other legos still read what it was). Withdrawn versions are left out of listings and
-   can't be referenced by new legos; `GET /legos/{id}/{version}` still answers, with `withdrawn_at`.
-2. hydrowf-ogc deletes the bytes at its `location`.
-3. /ogc no longer offers pipelines that reference it (they fail `check_pipeline`: the data isn't among
-   the legos the caller may use), and an execution naming it is refused: "data X@v was withdrawn by its
-   owner". Past jobs keep their record.
+   can't be referenced by new legos; `GET /legos/{id}/{version}` still answers, with `withdrawn_at`. The
+   registry decides who may; withdrawing again changes nothing.
+3. hydrowf-ogc deletes the bytes, listed with the reader and deleted with the writer (which may delete job
+   outputs, nothing else there): for uploaded or platform data the version's whole folder
+   (`users/<sub>/data/<id>/<version>/`, `platform/<id>/<version>/`: a version is immutable, so the folder is
+   its alone, copies left after a lost registry answer included); for a kept output its key and the keys
+   under it, unless another live lego of the caller's covers it (the bytes stay, `kept_for` names it). A
+   bucket failure is a 503; asking again finishes.
+4. /ogc no longer offers pipelines that reference it (they fail `check_pipeline`: the data isn't among
+   the legos the caller may use), and an execution naming it is refused (410): "data X@v was withdrawn by
+   its owner", checked on the registry now at each execute that names data. Past jobs keep their record.
 
-A kept output that was never published is deleted with `DELETE /jobs/{id}/outputs/{step}/{output}`.
-Dismissing a job deletes its not-kept outputs only. Datatypes aren't deleted (they hold no bytes).
+A kept output that was never published is deleted with `DELETE /jobs/{id}/outputs/{step}/{output}`: of a
+finished job only (409 while it runs), and not while a live data lego of the caller's covers it (409: withdraw
+that). Publishing it afterwards is a 404. Dismissing a job deletes its not-kept outputs only. Datatypes aren't
+deleted (they hold no bytes).
 
 ### 6.5 Reading
 
 - Private data: its owner only. Public data: anyone, a token not needed.
 - `GET /data/{id}/{version}/files/{path}`: a 302 to a presigned URL (`downloads.py`). A stable address,
   so catalog asset links don't expire.
-- `GET /data/{id}/{version}/credentials`: read keys for its location (`credentials.py`), no-store.
-- In a run: by `{data: {id, version}}` in a pipeline, or as an `s3://` input (`check_inputs`: a key under
-  the location of a data lego the caller may use, private own or public; its datatype is checked against
-  the port).
+- `GET /data/{id}/{version}/credentials`: read keys for its location (`credentials.py`), no-store. A token
+  is needed, even for public data (keys are issued to someone), and `downloads` (to tell an object from a
+  folder).
+- In a run: by `{data: {id, version}}` in a pipeline, or as an `s3://` input (`check_inputs`, after the job
+  and shared-prefix rules: the location of a data lego the caller may use, private own or public, of one of
+  the port's datatypes). A location ending in `/` takes any key under it; any other takes its exact key, and
+  a key under it only when the bucket says the location is a folder (a kept directory output), never for one
+  object: an upload of `f` and `f/x` published as `f` is `f` alone.
 
 ## 7. Discovery
 
@@ -352,7 +375,8 @@ Dismissing a job deletes its not-kept outputs only. Datatypes aren't deleted (th
 | `GET /datatypes` | the datatypes the caller may use |
 | `GET /data[?type=<datatype id>&owner=me]` | data legos the caller may use (public and their own), with id, version, type, title, owner, visibility |
 | `GET /data/{id}/{version}` | the lego, its files and their links |
-| `GET /data/usage` | 6.3 |
+| `DELETE /data/{id}/{version}` | 6.4 |
+| `GET /data/usage` | 6.3 (a token) |
 
 ### 7.2 STAC catalog
 
@@ -494,8 +518,10 @@ data lego used.
 
 ### 9.4 hydrowf-deploy
 
-- `local/s3-writer.sh` and its policy: RustFS user `hydrowf-writer` with Put, Get, List and Delete on
-  `users/*` and `platform/*` only, its keys in a Secret (as `s3-reader.sh`).
+- `local/s3-writer.sh` and its policy: RustFS user `hydrowf-writer` with Put, Get, Delete, multipart and
+  List on `users/<UUID>/uploads/*`, `users/<UUID>/data/*` and `platform/*`, and Delete alone on
+  `users/<UUID>/runs/*` (withdrawn or deleted kept outputs; Argo writes runs), its keys in a Secret (as
+  `s3-reader.sh`). The sub is pinned to a UUID's shape (`????????-????-…`), since IAM's `*` spans `/`.
 - The `produced-by-writer` service account in the local Keycloak realm.
 - An expiry rule for uploads, if RustFS supports lifecycle (phase 6).
 
