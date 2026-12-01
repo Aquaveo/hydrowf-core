@@ -1,5 +1,5 @@
 {
-  "id": "ngiab-simulation",
+  "id": "hydrowf:ngiab-simulation",
   "version": "0.1.0",
   "title": "Preprocess, run NextGen, convert to cloud-native files",
   "description": "",

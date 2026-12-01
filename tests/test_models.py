@@ -8,9 +8,11 @@ from hydrowf_core.models import LEGOS, DataLego, DatatypeLego, ToolLego
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-TOOL = {"kind": "tool", "id": "t", "version": "0.1.0", "title": "t", "image": "busybox:1.36", "command": ["true"]}
-DATATYPE = {"kind": "datatype", "id": "dt", "version": "1.0.0", "title": "dt"}
-DATA = {"kind": "data", "id": "d", "version": "1.0.0", "title": "d", "type": {"id": "dt", "version": "1.0.0"}}
+TOOL = {"kind": "tool", "id": "hydrowf/t", "version": "0.1.0", "title": "t", "image": "busybox:1.36",
+        "command": ["true"]}
+DATATYPE = {"kind": "datatype", "id": "hydrowf/dt", "version": "1.0.0", "title": "dt"}
+DATA = {"kind": "data", "id": "hydrowf/d", "version": "1.0.0", "title": "d",
+        "type": {"id": "hydrowf/dt", "version": "1.0.0"}}
 
 
 def table(columns, partition=(), sort=()):
@@ -21,16 +23,17 @@ def table(columns, partition=(), sort=()):
 
 def test_fixture_legos_validate():
     legos = LEGOS.validate_python(yaml.safe_load((FIXTURES / "legos.yaml").read_text()))
-    assert [x.id for x in legos if isinstance(x, DataLego)] == ["nwm-retrospective-3.0-forcing", "hydrofabric-v2.2"]
+    assert [x.id for x in legos if isinstance(x, DataLego)] == ["hydrowf/nwm-retrospective-3.0-forcing",
+                                                                "hydrowf/hydrofabric-v2.2"]
     assert len([x for x in legos if isinstance(x, DatatypeLego)]) == 8
     assert [x.id for x in legos if isinstance(x, ToolLego)] == [
-        "hydrofabric-subset", "ngiab-preprocess", "ngiab-run", "ngiab-to-cng"]
+        "hydrowf/hydrofabric-subset", "hydrowf/ngiab-preprocess", "hydrowf/ngiab-run", "hydrowf/ngiab-to-cng"]
     assert not isinstance(legos[-1], (DataLego, DatatypeLego, ToolLego))   # the pipeline
 
 
 @pytest.mark.parametrize("bad, message", [
     ({**TOOL, "inputs": [{"name": "x", "type": "file"}]}, "needs `data`"),
-    ({**TOOL, "inputs": [{"name": "x", "type": "string", "data": "d"}]}, "only file/directory"),
+    ({**TOOL, "inputs": [{"name": "x", "type": "string", "data": "hydrowf/d"}]}, "only file/directory"),
     ({**TOOL, "inputs": [{"name": "x", "type": "enum"}]}, "symbols"),
     ({**TOOL, "image": "busybox"}, "pattern"),                      # unpinned image
     ({**DATATYPE, "storage": {"driver": "external", "format": "zarr", "url": "https://example.org/x"}}, "Extra inputs"),

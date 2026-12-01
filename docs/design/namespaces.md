@@ -94,6 +94,7 @@ Routes take the namespace as a path segment: `GET /legos/{namespace}/{name}[/{ve
 | `generateName` (a run without a name) | `<ns>-<name>-` |
 | hosted data keys | `platform/<ns>/<name>/<version>/…` and `users/<sub>/data/<ns>/<name>/<version>/…` (user-data 3) |
 | annotations (`hydrowf/formats`, `step-formats`) | JSON: the id as is |
+| a tool's `{<output>_format}` | the datatype's **name** (`ngen-cng`), not its id: tools don't know namespaces, and released images (ngiab-to-cng) take the name. A port's `formats` must have distinct names |
 
 S3 user paths keep the `sub` (`users/<sub>/…`): nobody reads them, and a `sub` never changes.
 

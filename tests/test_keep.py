@@ -17,7 +17,7 @@ JOB = "job-1"
 
 
 def owned(keep=(), owner=OWNER, name=JOB):
-    return render(PIPELINES["ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=name, owner=owner,
+    return render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=name, owner=owner,
                   keep=keep)
 
 
@@ -43,7 +43,7 @@ def test_a_tgz_output_keeps_argos_archive_at_our_key():
 
 
 def test_without_an_owner_outputs_keep_argos_keys():
-    workflow = render(PIPELINES["ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=JOB)
+    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=JOB)
     assert "s3" not in artifacts(workflow, "run")["ngen-run"]
     assert artifacts(workflow, "to-cng")["cng"]["s3"] == {"key": "{{workflow.name}}/{{pod.name}}/cng/"}
 
@@ -84,14 +84,15 @@ def test_an_owner_has_a_length_limit():
 
 def test_keep_needs_an_owner():
     with pytest.raises(ValueError, match="keep needs an owner"):
-        render(PIPELINES["ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=JOB, keep=["run/ngen_run"])
+        render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=JOB,
+               keep=["run/ngen_run"])
 
 
 def test_keep_naming_a_step_whose_tool_is_missing_says_so():
     from hydrowf_core.adapters.argo import UnsupportedForArgo
-    found = [x for x in LEGO_LIST if x.id != "ngiab-run"]
+    found = [x for x in LEGO_LIST if x.id != "hydrowf/ngiab-run"]
     with pytest.raises(UnsupportedForArgo, match="ngiab-run@2.1.0 is not a registered tool"):
-        render(PIPELINES["ngiab-simulation"], found, INPUTS, ENTRYPOINTS.get, name=JOB, owner=OWNER,
+        render(PIPELINES["hydrowf/ngiab-simulation"], found, INPUTS, ENTRYPOINTS.get, name=JOB, owner=OWNER,
                keep=["run/ngen_run"])
 
 
@@ -131,7 +132,8 @@ def test_keep_names_a_file_or_directory_output_of_a_step(name):
 def test_every_step_output_is_recorded_with_its_datatype():
     annotations = owned()["metadata"]["annotations"]
     assert json.loads(annotations["hydrowf/step-formats"]) == {
-        "preprocess/ngen_run": "ngen-run@1.0.0", "run/ngen_run": "ngen-run@1.0.0", "to-cng/cng": "ngen-cng@1.0.0"}
+        "preprocess/ngen_run": "hydrowf/ngen-run@1.0.0", "run/ngen_run": "hydrowf/ngen-run@1.0.0",
+        "to-cng/cng": "hydrowf/ngen-cng@1.0.0"}
 
 
 # ---- reading them back (ArgoRuntime against the recorded run)

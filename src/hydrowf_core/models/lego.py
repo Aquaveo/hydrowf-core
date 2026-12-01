@@ -28,7 +28,38 @@ from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Fiel
                       model_validator)
 from pydantic_core import SchemaError
 
-LegoId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9.\-]*$", max_length=63)]
+# A lego id is <namespace>/<name> (design namespaces.md): the namespace is its owner, a Keycloak username,
+# a top-level group, or `hydrowf` (the platform); the name is any [a-z0-9][a-z0-9.-]* of at most 63.
+NAMESPACE = r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?"     # GitHub's handle rule: 1-39, no dots
+NAME = r"[a-z0-9][a-z0-9.\-]{0,62}"
+RESERVED_NAMESPACES = frozenset({"users", "platform", "uploads", "admin", "api"})   # bucket prefixes, routes
+
+
+def unreserved(lego_id: str) -> str:
+    """`lego_id` unless its namespace is one nobody may publish under."""
+    if namespace_of(lego_id) in RESERVED_NAMESPACES:
+        raise ValueError(f"{lego_id}: the namespace {namespace_of(lego_id)!r} is reserved")
+    return lego_id
+
+
+LegoId = Annotated[str, Field(pattern=rf"^{NAMESPACE}/{NAME}$", max_length=103), AfterValidator(unreserved)]
+
+
+def namespace_of(lego_id: str) -> str:
+    """The namespace of a lego id: alice/my-run -> alice."""
+    return lego_id.partition("/")[0]
+
+
+def name_of(lego_id: str) -> str:
+    """The name of a lego id within its namespace: alice/my-run -> my-run."""
+    return lego_id.partition("/")[2]
+
+
+def ogc_id(lego_id: str) -> str:
+    """A lego id as one URL path segment, for /ogc process ids and STAC collection ids: hydrowf:ngen-run."""
+    return lego_id.replace("/", ":", 1)
+
+
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it
 
 
@@ -178,20 +209,21 @@ def plain_key_parts(key: str) -> list[str] | None:
 
 
 def hosted_key(key: str | None) -> str | None:
-    """`key` if it is a plain key where hosted data may live: platform/<id>/<version>/<something> or
-    users/<sub>/data/<id>/<version>/<something> (sealed uploads) or users/<sub>/runs/<job>/<step>/<something>
-    (a job's output). Never users/<sub>/uploads/ (an upload in progress) or anywhere else. Which id, version
-    and user it must name is the data lego's check (DataLego) and the registry's (whose `sub`)."""
+    """`key` if it is a plain key where hosted data may live: platform/<ns>/<name>/<version>/<something> or
+    users/<sub>/data/<ns>/<name>/<version>/<something> (sealed uploads) or users/<sub>/runs/<job>/<step>/
+    <something> (a job's output). Never users/<sub>/uploads/ (an upload in progress) or anywhere else. Which
+    id, version and user it must name is the data lego's check (DataLego) and the registry's (whose `sub`)."""
     if key is None:
         return None
     parts = plain_key_parts(key)
-    shape = ("platform/<id>/<version>/…, users/<sub>/data/<id>/<version>/… or users/<sub>/runs/<job>/<step>/… "
-             "(A-Z a-z 0-9 . _ / - only, no empty, . or .. part)")
+    shape = ("platform/<ns>/<name>/<version>/…, users/<sub>/data/<ns>/<name>/<version>/… or "
+             "users/<sub>/runs/<job>/<step>/… (A-Z a-z 0-9 . _ / - only, no empty, . or .. part)")
     if parts is None:
         raise ValueError(f"location {key!r}: a plain key under {shape}")
-    if parts[0] == PLATFORM_PREFIX.rstrip("/") and len(parts) >= 4:
+    if parts[0] == PLATFORM_PREFIX.rstrip("/") and len(parts) >= 5:
         return key
-    if parts[0] == USERS_PREFIX.rstrip("/") and len(parts) >= 6 and parts[2] in ("data", "runs"):
+    if parts[0] == USERS_PREFIX.rstrip("/") and (
+            parts[2:3] == ["data"] and len(parts) >= 7 or parts[2:3] == ["runs"] and len(parts) >= 6):
         return key
     raise ValueError(f"location {key!r}: under {shape}")
 
@@ -334,12 +366,13 @@ class DataLego(LegoBase):
         return self
 
     def _check_location(self, parts: list[str]) -> None:
-        """The location names this lego (platform/<id>/<version>/, users/<sub>/data/<id>/<version>/) or the
-        job step `produced_by` names (users/<sub>/runs/<job>/<step>/<output>)."""
-        if parts[0] == "platform" and parts[1:3] != [self.id, self.version]:
+        """The location names this lego (platform/<ns>/<name>/<version>/, users/<sub>/data/<ns>/<name>/
+        <version>/) or the job step `produced_by` names (users/<sub>/runs/<job>/<step>/<output>)."""
+        own = [namespace_of(self.id), name_of(self.id), self.version]
+        if parts[0] == "platform" and parts[1:4] != own:
             raise ValueError(f"location {self.location!r}: platform data lives under "
                              f"platform/{self.id}/{self.version}/")
-        if parts[0] == "users" and parts[2] == "data" and parts[3:5] != [self.id, self.version]:
+        if parts[0] == "users" and parts[2] == "data" and parts[3:6] != own:
             raise ValueError(f"location {self.location!r}: uploaded data lives under "
                              f"users/<sub>/data/{self.id}/{self.version}/")
         produced = self.produced_by
@@ -475,6 +508,10 @@ class Port(Strict):
             if len(self.formats) < 2 or len(set(self.formats)) != len(self.formats):
                 raise ValueError(f"port {self.name}: `formats` lists at least two different data legos "
                                  "(one format is `data`)")
+            names = [name_of(f) for f in self.formats]
+            if len(set(names)) != len(names):     # the tool is told a format's name: {<output>_format}
+                raise ValueError(f"port {self.name}: `formats` names two datatypes of one name "
+                                 f"({', '.join(self.formats)}): the tool is told the name only")
         if self.type in DATA_TYPES and not self.choices:
             raise ValueError(f"port {self.name}: a {self.type} port needs `data` (a data lego id; "
                              "for outputs, or `formats`)")

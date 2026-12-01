@@ -3,14 +3,15 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Workflow
 metadata:
-  generateName: ngiab-simulation-
+  generateName: hydrowf-ngiab-simulation-
   labels:
+    hydrowf/namespace: hydrowf
     hydrowf/pipeline: ngiab-simulation
     hydrowf/version: 0.1.0
   annotations:
     hydrowf/outputs: '{"run": "run/ngen-run", "cng": "to-cng/cng"}'
-    hydrowf/formats: '{"run": "ngen-run@1.0.0", "cng": "ngen-cng@1.0.0"}'
-    hydrowf/step-formats: '{"preprocess/ngen_run": "ngen-run@1.0.0", "run/ngen_run": "ngen-run@1.0.0", "to-cng/cng": "ngen-cng@1.0.0"}'
+    hydrowf/formats: '{"run": "hydrowf/ngen-run@1.0.0", "cng": "hydrowf/ngen-cng@1.0.0"}'
+    hydrowf/step-formats: '{"preprocess/ngen_run": "hydrowf/ngen-run@1.0.0", "run/ngen_run": "hydrowf/ngen-run@1.0.0", "to-cng/cng": "hydrowf/ngen-cng@1.0.0"}'
     hydrowf/keep: '[]'
 spec:
   entrypoint: main

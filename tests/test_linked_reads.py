@@ -14,6 +14,11 @@ READER = Reader(image=CURL, vendor_url="http://hydrowf-ogc.hydrowf.svc:8001/step
                 s3_endpoint="http://minio.argo.svc:9000")
 
 
+def ns(name):
+    """A test's short name as a lego id in the platform's namespace: series -> hydrowf/series."""
+    return name if "/" in name else f"hydrowf/{name}"
+
+
 def legos(feeds="out", series_archive="none", port_data="series"):
     return LEGOS.validate_python(raw(feeds, series_archive, port_data))
 
@@ -21,28 +26,28 @@ def legos(feeds="out", series_archive="none", port_data="series"):
 def raw(feeds="out", series_archive="none", port_data="series"):
     """A writer whose output `feeds` (out: a directory, single: a file, both of data `series`) feeds the
     evaluator's dataset port; the writer's `log` output is read by nobody. As dicts, for tests to change."""
-    data = [{"kind": "datatype", "id": i, "version": "1.0.0", "title": i,
+    data = [{"kind": "datatype", "id": ns(i), "version": "1.0.0", "title": i,
              "storage": {"driver": "stac", "format": "other", "archive": a}}
             for i, a in (("series", series_archive), ("other", "none"))]
-    writer = {"kind": "tool", "id": "writer", "version": "0.1.0", "title": "writer", "image": "w:1",
+    writer = {"kind": "tool", "id": "hydrowf/writer", "version": "0.1.0", "title": "writer", "image": "w:1",
               "command": ["write"], "args": ["{workdir}"],
-              "outputs": [{"name": "out", "type": "directory", "data": "series", "path": "out"},
-                          {"name": "single", "type": "file", "data": "series", "path": "single/data.parquet"},
-                          {"name": "log", "type": "file", "data": "other", "path": "log.txt"}]}
-    evaluator = {"kind": "tool", "id": "evaluator", "version": "0.1.0", "title": "evaluator", "image": "e:1",
+              "outputs": [{"name": "out", "type": "directory", "data": "hydrowf/series", "path": "out"},
+                          {"name": "single", "type": "file", "data": "hydrowf/series", "path": "single/data.parquet"},
+                          {"name": "log", "type": "file", "data": "hydrowf/other", "path": "log.txt"}]}
+    evaluator = {"kind": "tool", "id": "hydrowf/evaluator", "version": "0.1.0", "title": "evaluator", "image": "e:1",
                  "command": ["evaluate"], "args": ["{ts}", "{workdir}/res"],
-                 "inputs": [{"name": "ts", "type": "dataset", "data": port_data}],
-                 "outputs": [{"name": "res", "type": "directory", "data": "other", "path": "res"}]}
-    pipeline = {"kind": "pipeline", "id": "p", "version": "0.1.0", "title": "p",
-                "steps": [{"name": "make", "tool": {"id": "writer", "version": "0.1.0"}},
-                          {"name": "eval", "tool": {"id": "evaluator", "version": "0.1.0"},
+                 "inputs": [{"name": "ts", "type": "dataset", "data": ns(port_data)}],
+                 "outputs": [{"name": "res", "type": "directory", "data": "hydrowf/other", "path": "res"}]}
+    pipeline = {"kind": "pipeline", "id": "hydrowf/p", "version": "0.1.0", "title": "p",
+                "steps": [{"name": "make", "tool": {"id": "hydrowf/writer", "version": "0.1.0"}},
+                          {"name": "eval", "tool": {"id": "hydrowf/evaluator", "version": "0.1.0"},
                            "inputs": {"ts": {"step": "make", "output": feeds}}}],
                 "outputs": {"res": {"step": "eval", "output": "res"}, "log": {"step": "make", "output": "log"}}}
     return data + [writer, evaluator, pipeline]
 
 
 def lego(found, lego_id):
-    return next(x for x in found if x.get("id") == lego_id)
+    return next(x for x in found if x.get("id") == ns(lego_id))
 
 
 def rendered(found, **kw):
@@ -75,7 +80,7 @@ def test_a_steps_file_output_may_feed_a_later_dataset_port_of_its_data():
 
 def test_another_data_lego_is_still_refused():
     [problem] = check(legos(port_data="other"))
-    assert "make.out is directory of series, the port wants dataset of other" in problem
+    assert "make.out is directory of hydrowf/series, the port wants dataset of hydrowf/other" in problem
 
 
 def test_an_output_stored_as_one_tgz_cant_be_read_in_place():
@@ -116,30 +121,31 @@ def test_reading_a_steps_output_in_place_needs_the_workflows_name():
 
 def test_a_dataset_output_cant_be_linked():
     found = raw()
-    lego(found, "writer")["outputs"][0] = {"name": "out", "type": "dataset", "data": "series"}
+    lego(found, "writer")["outputs"][0] = {"name": "out", "type": "dataset", "data": "hydrowf/series"}
     [problem] = check(LEGOS.validate_python(found))
     assert "make.out is a dataset output: only file and directory outputs can be linked" in problem
 
 
 def test_the_format_the_step_chose_is_the_one_read_in_place():
     found = raw()
-    lego(found, "writer")["outputs"][0] = {"name": "out", "type": "directory", "formats": ["other", "series"],
+    lego(found, "writer")["outputs"][0] = {"name": "out", "type": "directory",
+                                           "formats": ["hydrowf/other", "hydrowf/series"],
                                            "path": "out"}
     lego(found, "writer")["args"] = ["{workdir}", "{out_format}"]
-    lego(found, "p")["steps"][0]["formats"] = {"out": "series"}
+    lego(found, "p")["steps"][0]["formats"] = {"out": "hydrowf/series"}
     assert check(LEGOS.validate_python(found)) == []
-    lego(found, "p")["steps"][0]["formats"] = {"out": "other"}
+    lego(found, "p")["steps"][0]["formats"] = {"out": "hydrowf/other"}
     [problem] = check(LEGOS.validate_python(found))
-    assert "make.out is directory of other, the port wants dataset of series" in problem
+    assert "make.out is directory of hydrowf/other, the port wants dataset of hydrowf/series" in problem
 
 
 def test_an_output_staged_into_one_step_and_read_in_place_by_another():
     found = raw()
-    lego(found, "p")["steps"].append({"name": "copy", "tool": {"id": "copier", "version": "0.1.0"},
+    lego(found, "p")["steps"].append({"name": "copy", "tool": {"id": "hydrowf/copier", "version": "0.1.0"},
                                       "inputs": {"src": {"step": "make", "output": "out"}}})
-    found.append({"kind": "tool", "id": "copier", "version": "0.1.0", "title": "copier", "image": "c:1",
+    found.append({"kind": "tool", "id": "hydrowf/copier", "version": "0.1.0", "title": "copier", "image": "c:1",
                   "command": ["copy"], "args": ["{src}"],
-                  "inputs": [{"name": "src", "type": "directory", "data": "series"}]})
+                  "inputs": [{"name": "src", "type": "directory", "data": "hydrowf/series"}]})
     assert check(LEGOS.validate_python(found)) == []
     workflow = rendered(LEGOS.validate_python(found))
     assert output_key(workflow, "make", "out") == "job-1/make/out/"

@@ -34,7 +34,7 @@ class RunStatus:
     phase: str                            # Pending, Running, Succeeded, Failed or Error
     message: str = ""                     # Argo's reason when a run fails
     steps: dict[str, str] = field(default_factory=dict)    # step (task) name -> phase
-    pipeline: str = ""                    # the hydrowf/pipeline label render() sets
+    pipeline: str = ""                    # the pipeline's id, <ns>/<name>, from the two labels render() sets
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -81,8 +81,13 @@ class ArgoRuntime:
 
     def list(self, pipeline: str | None = None, labels: Mapping[str, str] | None = None) -> list[RunStatus]:
         """The runs render() made (they carry the hydrowf/pipeline label), newest first; only
-        `pipeline`'s runs when it is given, and only those carrying every one of `labels`."""
-        selector = [f"hydrowf/pipeline={pipeline}" if pipeline else "hydrowf/pipeline"]
+        `pipeline`'s runs (an id, <ns>/<name>) when it is given, and only those carrying every one of `labels`."""
+        if pipeline:
+            namespace, _, name = pipeline.partition("/")
+            check_labels({"hydrowf/namespace": namespace, "hydrowf/pipeline": name})
+            selector = [f"hydrowf/namespace={namespace}", f"hydrowf/pipeline={name}"]
+        else:
+            selector = ["hydrowf/pipeline"]
         selector += [f"{key}={value}" for key, value in check_labels(labels or {}).items()]
         workflow_list = self.service.list_workflows(namespace=self.namespace, label_selector=",".join(selector))
         runs = [run_status(workflow) for workflow in workflow_list.items or []]
@@ -280,11 +285,18 @@ def step_pods(workflow: str, nodes: list) -> dict[str, tuple[str, str]]:
     return found
 
 
+def pipeline_of(labels: Mapping[str, str]) -> str:
+    """The pipeline id a run's labels name: <hydrowf/namespace>/<hydrowf/pipeline>; the bare name for runs
+    rendered before namespaces (no hydrowf/namespace label); "" without one."""
+    name, namespace = labels.get("hydrowf/pipeline", ""), labels.get("hydrowf/namespace", "")
+    return f"{namespace}/{name}" if namespace and name else name
+
+
 def run_status(wf: m.Workflow) -> RunStatus:
     """A RunStatus from one workflow (a get_workflow answer or a list_workflows item)."""
     meta, status = wf.metadata, wf.status
     labels = dict(meta.labels or {})
-    common = dict(pipeline=labels.get("hydrowf/pipeline", ""), labels=labels, created_at=time(meta.creation_timestamp),
+    common = dict(pipeline=pipeline_of(labels), labels=labels, created_at=time(meta.creation_timestamp),
                   formats=formats_of(meta.annotations or {}), reads=reads_of(meta.annotations or {}),
                   step_formats=step_formats_of(meta.annotations or {}), keep=keep_of(meta.annotations or {}),
                   uid=meta.uid or "")
