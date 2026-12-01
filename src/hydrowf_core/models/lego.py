@@ -342,6 +342,9 @@ class Extent(Strict):
 JobName = Annotated[str, Field(pattern=r"^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")]   # a workflow (DNS) name
 
 
+MEMO_KEY = re.compile(r"[0-9a-f]{64}")             # a memo key: a sha256 (adapters/argo.py step_keys)
+
+
 class ProducedBy(Strict):
     """The job step that wrote a data lego's bytes. Set by the service that ran the job, never by a client
     (the registry takes it only from hydrowf-ogc). `key` is the step's memo key, when it has one."""
@@ -349,7 +352,7 @@ class ProducedBy(Strict):
     pipeline: LegoRef
     step: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # a StepName
     output: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]               # the tool's output port
-    key: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None        # sha256
+    key: Annotated[str, Field(pattern=rf"^{MEMO_KEY.pattern}$")] | None = None   # sha256
 
 
 class DataLego(LegoBase):
@@ -573,6 +576,9 @@ class ToolLego(LegoBase):
     env: dict[str, str] = {}              # values may use placeholders
     files: dict[RelPath, str] = {}        # extra files under workdir (path -> content), e.g. markers
     network: bool = False                 # the tool reads from the internet (public buckets, APIs)
+    # its author's word that the same inputs give the same bytes (no randomness, no live data): a step's
+    # kept and published outputs are then reused by later runs with the same memo key (step_keys)
+    memoizable: bool = False
     cpu: float = 1
     ram_mb: int = 1024
     runs_on: list[Literal["argo", "hpc"]] = ["argo", "hpc"]
@@ -610,6 +616,9 @@ class ToolLego(LegoBase):
                 if name == "run" and in_path:
                     raise ValueError(f"{where} {text!r}: {{run}} is only known when the run starts; "
                                      "use it in args or env, not in paths")
+                if name == "run" and self.memoizable:
+                    raise ValueError(f"{where} {text!r}: a memoizable tool doesn't take {{run}}: it differs "
+                                     "every run, so the same inputs wouldn't give the same bytes")
                 if name in RUNTIME_NAMES:
                     continue
                 if name in choices:

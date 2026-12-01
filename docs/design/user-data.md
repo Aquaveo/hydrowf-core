@@ -453,9 +453,15 @@ key(step) = sha256 of a canonical JSON of:
     tool id@version                       (immutable: image, command, args)
     the step's scalar values              (resolved: constants, pipeline inputs, port defaults)
     each data input:  data lego id@version | the memo key of the upstream step and output it links from
-                      | for an s3:// input, the key in its data lego's produced_by (none: no key)
-    the datatype chosen for each output
+                      | for an s3:// input, what wrote it: the produced_by key and output of the data lego
+                        whose location covers it, and the path below that location (none: no key)
+    the datatype chosen for each output (id@version when registered)
 ```
+
+`produced_by.key` is the step's key, which all its outputs share: the output and path are what tell two of
+them apart. An s3:// input naming a whole output counts exactly as a link to it, so passing a published output
+by its key hits the same as linking it. A float port hears `1` and `1.0` alike, and so does the key. A
+`memoizable` tool can't take `{run}` (it differs every run).
 
 Upstream keys feed downstream ones, so a rerun with the same inputs can hit at every step, and a changed
 input misses from that step on. `render` records each memoizable step's key in `hydrowf/step-keys`
@@ -481,6 +487,13 @@ is never reused, so hits don't depend on other jobs' lifetimes.
 
 The job's steps report a hit as `cached` (a new `STEP_STATUS` word, hydrowf-ogc `manager.py`), naming the
 data lego used.
+
+As built in `render` (`reuse_plan`): a reused output must be a data lego render is given, of the datatype its
+step writes, whose `produced_by` is that step's key and output; every output the run needs from a reused step
+(a pipeline output, a kept one, one a running step reads) must be reused. A step only reused steps read from
+isn't run either (unless one of its outputs is a pipeline output or kept): a hit on `run` saves `preprocess`
+too. A run with every step reused is a workflow whose entrypoint is a `suspend` of 0 seconds: no pod, done at
+once (checked on kind, Argo v4.1.6). hydrowf/step-keys, hydrowf/cached and hydrowf/cached-outputs record it.
 
 ### 8.4 Alternatives considered
 
