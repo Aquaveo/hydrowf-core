@@ -53,7 +53,7 @@ readable, and a UUID with a display name on top only moves the race for a good n
 
 ```
 Namespace = [a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?          1-39 characters, GitHub's handle rule, no dots
-Name      = [a-z0-9][a-z0-9.\-]*                          as LegoId today, at most 63
+Name      = [a-z0-9](?:[a-z0-9.\-]{0,61}[a-z0-9])?        1-63, ends alphanumeric, no "..", ".-" or "-."
 LegoId    = <Namespace>/<Name>                             at most 103
 ```
 

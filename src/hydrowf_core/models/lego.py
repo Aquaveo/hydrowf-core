@@ -49,6 +49,7 @@ def unreserved(lego_id: str) -> str:
 
 
 LegoId = Annotated[str, Field(pattern=rf"^{NAMESPACE}/{NAME}$", max_length=103), AfterValidator(unreserved)]
+LEGO_ID = TypeAdapter(LegoId)                           # LegoId's check, for a plain string
 
 
 def namespace_of(lego_id: str) -> str:
@@ -69,7 +70,7 @@ def ogc_id(lego_id: str) -> str:
 def lego_id_of(ogc: str) -> str:
     """ogc_id's inverse: hydrowf:ngen-run -> hydrowf/ngen-run. ValueError (a pydantic ValidationError) when
     the result isn't a lego id (no ":", two of them, a bad namespace or name)."""
-    return TypeAdapter(LegoId).validate_python(ogc.replace(":", "/", 1) if ogc.count(":") == 1 else "")
+    return LEGO_ID.validate_python(ogc.replace(":", "/", 1) if ogc.count(":") == 1 else "")
 
 
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it

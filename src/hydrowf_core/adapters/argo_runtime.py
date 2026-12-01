@@ -20,10 +20,9 @@ from datetime import datetime
 from hera.exceptions import InternalServerError
 from hera.workflows import WorkflowsService
 from hera.workflows import models as m
-from pydantic import TypeAdapter
 
 from hydrowf_core.adapters.argo import check_labels
-from hydrowf_core.models.lego import LegoId, k8s_name, name_of, namespace_of, plain_key_parts
+from hydrowf_core.models.lego import LEGO_ID, k8s_name, name_of, namespace_of, plain_key_parts
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -84,7 +83,7 @@ class ArgoRuntime:
         """The runs render() made (they carry the hydrowf/pipeline label), newest first; only
         `pipeline`'s runs (an id, <ns>/<name>) when it is given, and only those carrying every one of `labels`."""
         if pipeline:                    # a lego id: a bare name (pre-namespace) would match nothing, silently
-            pipeline = TypeAdapter(LegoId).validate_python(pipeline)
+            pipeline = LEGO_ID.validate_python(pipeline)
             namespace, name = namespace_of(pipeline), name_of(pipeline)
             check_labels({"hydrowf/namespace": namespace, "hydrowf/pipeline": name})
             selector = [f"hydrowf/namespace={namespace}", f"hydrowf/pipeline={name}"]
