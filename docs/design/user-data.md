@@ -157,8 +157,8 @@ whether it is external is what its datatype's driver says. With the two kinds:
 | an intermediate step output not kept | the job completes (Argo artifact GC `OnWorkflowCompletion` on that artifact) |
 | a pipeline output not kept | the job is dismissed or reaches its TTL (30 days), as today |
 | a kept output | its owner deletes it (6.4); never with the job (artifact GC `Never` on that artifact) |
-| an upload, sealed | its owner deletes it |
-| an upload in progress | it is sealed, or after 1 day (a lifecycle rule) |
+| an upload, published | its owner deletes it |
+| an upload in progress | it is published, or after 1 day (a lifecycle rule) |
 
 All of it counts toward the owner's 50 GB while it exists.
 
@@ -178,10 +178,10 @@ models. Nothing is stored beyond kind, so:
 
 ```
 <bucket>/
-├── platform/<id>/<version>/<seal id>/…        platform data (tool-authors)
+├── platform/<id>/<version>/<copy id>/…        platform data (tool-authors)
 └── users/<sub>/                               everything of one user: one prefix, one quota sum
     ├── runs/<job>/<step>/<output>/…           job outputs (a .tgz output: …/<output>/<output>.tgz)
-    ├── data/<id>/<version>/<seal id>/…        uploaded data, once sealed
+    ├── data/<id>/<version>/<copy id>/…        uploaded data, once published
     └── uploads/<upload id>/…                  an upload in progress
 ```
 
@@ -193,12 +193,17 @@ The top level says who owns it; the next says what it is.
   workflow-name guard (`argo.py` refuses `managed`) goes.
 - **Step names, not pod names**, in keys. A retried step writes the same keys again; only a succeeded
   attempt's outputs are read (`ArgoRuntime.outputs` reads succeeded Pod nodes).
-- **`<id>/<version>`** in a data path says what the bytes are when browsing the bucket. The seal id
-  under it keeps two seals of the same id@version from writing the same keys (the registry takes one).
+- **`<id>/<version>`** in a data path says what the bytes are when browsing the bucket. The copy id
+  under it keeps two publishes of the same id@version from writing the same keys (the registry takes one).
 - **`managed/` goes.** No stored lego has a location under it; it is only in code and tests (hydrowf-core
   `models/lego.py` `MANAGED_PREFIX`, `adapters/argo.py`, three test files; hydrowf-ogc
   `test_credentials.py`, `test_stepkeys.py`).
-- `<sub>` is the Keycloak `sub` (a UUID). One that isn't a plain key part is refused.
+- `<sub>` is the Keycloak `sub` (a UUID). One that isn't a plain key part is refused, and uploads need a
+  UUID: the writer's policy pins that segment's length (`users/????????-????-????-????-????????????/data/*`,
+  and `uploads/*`), because IAM's `*` spans `/`. `users/*/data/*` would also match a job output with a `data`
+  folder anywhere inside (`users/<sub>/runs/<job>/fim/depth/data/x.tif`); with `?` (one character each)
+  `/data/` can only be the third segment, where a run has `/runs/`. Checked on kind: uploads, `data/` and
+  `platform/` allowed; run outputs with `data` or `uploads` segments, listing a job, and a non-UUID sub refused.
 - The upload lifecycle rule: S3 filters take a literal prefix, so on EKS the rule names `users/` and a
   tag the upload keys must set (`hydrowf-upload=1`). Whether RustFS has lifecycle rules is checked on kind
   (phase 6).
@@ -246,21 +251,27 @@ immutable. A kept output may be published once (a second publish of the same loc
 1. `POST /data/uploads` (token): a new upload id and STS **write** keys for
    `users/<sub>/uploads/<upload id>/` only (`PutObject`, multipart, `ListBucket` and `GetObject` there),
    15 minutes, `Cache-Control: no-store`. Refused (413) when the caller is at their quota.
-2. The client writes with any S3 client: a Zarr store or a folder of Parquet files is many objects.
-3. `POST /data/uploads/{upload id}/seal` (token) with `{lego, file}`:
+2. The client writes with any S3 client: a Zarr store or a folder of Parquet files is many objects. Object
+   names are plain keys (letters, digits, `-_./`, no empty, `.` or `..` part), since each becomes part of a
+   published key.
+3. `POST /data/uploads/{upload id}/publish` (token) with `{id, version, title, type, description?,
+   visibility?, extent?, file?, for?}` (the same verb as publishing a kept output, 4.2):
    - checks the upload is non-empty and the caller's usage after it is within quota;
-   - builds `location: users/<sub>/data/<id>/<version>/<seal id>/[file]` and `owner`; the client gives
-     `id`, `version`, `title`, `type` (a `stac` datatype), `visibility`, `extent`;
-   - validates it (hydrowf-core), copies server-side (multipart for large objects), publishes to the
-     registry with the caller's token, and deletes the upload;
-   - on any refusal after the copy (registry 403, 409, 422, or unreachable: 503), deletes the copy.
+   - builds `location: users/<sub>/data/<id>/<version>/<copy id>/[file]` and `owner`; `type` is a `stac`
+     datatype;
+   - validates it (hydrowf-core) before anything is read, copies server-side (multipart for large objects),
+     publishes to the registry with the caller's token, and deletes the upload;
+   - on a registry refusal (4xx) after the copy, deletes the copy and keeps the upload. After a 502/503 or an
+     unexpected error the copy is kept and logged: the registry may have stored the lego with its answer
+     lost, and an immutable id@version must not name bytes that are gone.
 
-Uploads are copied because their keys can't be revoked: keys issued before the seal could still write for
-up to 15 minutes. The sealed copy is under `data/`, which no key covers.
+Uploads are copied because their keys can't be revoked: keys issued before publishing could still write for
+up to 15 minutes. The published copy is under `data/`, which no key covers.
 
-**Platform data** comes the same way: a caller in `tool-authors` asks for an upload with
-`{"for": "platform"}`; the upload is `users/<sub>/uploads/<upload id>/` as any other, and the seal copies
-it to `platform/<id>/<version>/<seal id>/` instead, owned by the group `tool-authors`.
+**Platform data** comes the same way: a caller in `tool-authors` publishes with `{"for": "platform"}`; the
+upload is `users/<sub>/uploads/<upload id>/` as any other (its keys are the same either way, so `for` is the
+publish request's), and the copy goes to `platform/<id>/<version>/<copy id>/` instead, owned by the group
+`tool-authors`.
 
 An upload with a `manifest.json` (the shape tools write, `hydrowf_ogc/stac.py`) gets a full STAC Item
 (bbox, period, assets); without one, its Item lists the files and takes its extent from `extent`.
@@ -303,7 +314,7 @@ a location can make a run read it.
 
 - Usage is the size of everything under `users/<sub>/` (one listing, summed), cached per user for a
   minute. `platform/` has no quota.
-- `quota.gb: 50` in the manager config. Over it: new upload keys, seals and executions are refused (413,
+- `quota.gb: 50` in the manager config. Over it: new upload keys, publishes and executions are refused (413,
   "you're using N of 50 GB"), with what is using the space. Evicting old jobs to make room is #24372.
 - `GET /data/usage`: the caller's usage by part (runs, kept, uploads).
 
@@ -496,7 +507,7 @@ data lego used.
 ## 10. Security
 
 - Users write only `users/<sub>/uploads/<upload id>/`, with keys whose policy names that prefix. Every
-  other key is written by Argo (job outputs, under `users/<sub>/runs/`) or hydrowf-ogc (sealed copies).
+  other key is written by Argo (job outputs, under `users/<sub>/runs/`) or hydrowf-ogc (published copies).
 - The service sets `location`, `owner`, `produced_by` and (for kept outputs) `type`; the client's values
   for them are ignored or refused.
 - The registry's location rules (6.1) are the check that matters most: a location is a read capability.
@@ -511,10 +522,11 @@ data lego used.
 | publish an output that wasn't kept, or whose step didn't succeed | 404 |
 | publish the same kept output twice | 409 |
 | publish from a job rendered before this work | 404: it recorded no keep list |
-| seal an empty, missing or someone else's upload | 404 |
-| seal the same upload twice | 404: the first deleted it |
-| over quota | 413 on upload keys, seal and execute, with the usage |
-| registry refuses or is down during a seal | its status (or 503); the copy is deleted; the upload stays |
+| publish an empty, missing or someone else's upload | 404 |
+| publish the same upload twice | 404 usually: the first deleted it (not if that failed, or two run at once) |
+| over quota | 413 on upload keys, publish and execute, with the usage |
+| registry refuses during a publish | its status; the copy is deleted; the upload stays |
+| registry down or its answer lost during a publish | 503 (or 502); the copy is kept and logged; the upload stays |
 | a data lego without `type`, or naming something that isn't a datatype | 422 |
 | a data lego with none, or more than one, of `location`, `url`, `tables` | 422 |
 | a `location` on data whose datatype is `external` (or a `url` on `stac`) | 422 |
@@ -548,7 +560,7 @@ data lego used.
 |---|---|
 | core | `DatatypeLego` and `DataLego` rules (one place, it matches the driver, `type` required); ports name datatypes; the port check by `type`; the hosted-key rule (`platform/`, `users/`, others refused); `produced_by` rules; keys under `users/<owner>/runs/` for file, directory and `.tgz` outputs; GC strategy per artifact for kept, intermediate and pipeline outputs; `hydrowf/step-formats` and `hydrowf/keep`; `step_outputs`; render reads archive and format from datatypes |
 | registry | `may_add` by kind and location (own prefix ok; another user's prefix refused, tool-authors included; `platform/` and tables for tool-authors only; datatypes and urls for anyone); `produced_by` refused without hydrowf-ogc's service token; kind fixed by the first version; the `data_kind` column migration; `type` checked; withdraw: owner only, hidden from listings, refused as a new reference, still readable by id@version |
-| ogc | the rewritten `legos.yaml` validates and its pipelines are offered; execute with `keep` (bad names 400); publish (not kept, not succeeded, twice, someone else's job); uploads (key policy scope, no-store, seal paths, copy deleted on refusal, platform uploads for tool-authors only); quota (413 with usage); `_may_read` with the new keys, public and private data; `/datatypes`, `/data`, files redirect, public without a token, private 404 to others; STAC collections, items, search; withdraw stops runs |
+| ogc | the rewritten `legos.yaml` validates and its pipelines are offered; execute with `keep` (bad names 400); publish (not kept, not succeeded, twice, someone else's job); uploads (key policy scope, no-store, publish paths, copy deleted on refusal, platform uploads for tool-authors only); quota (413 with usage); `_may_read` with the new keys, public and private data; `/datatypes`, `/data`, files redirect, public without a token, private 404 to others; STAC collections, items, search; withdraw stops runs |
 | kind | seed the rewritten `legos.yaml` into a new database; run `ngiab-simulation` keeping `run/ngen_run`: the intermediate `preprocess` output is gone after completion, the kept one stays after dismiss; publish it public as `my-run` (`type: ngen-run`); a second user finds it in `/stac` and STAC Browser, and runs their own one-step pipeline on it (`ngiab-run` with `{data: my-run}`); upload a GeoPackage (`type: hydrofabric-gpkg`), a write outside the upload prefix refused; withdraw `my-run`: the second user's pipeline is no longer offered and the bytes are gone; quota refusal with a small `quota.gb` |
 
 ## 14. Work breakdown
