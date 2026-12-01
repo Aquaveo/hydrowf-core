@@ -29,16 +29,22 @@ from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Fiel
 from pydantic_core import SchemaError
 
 # A lego id is <namespace>/<name> (design namespaces.md): the namespace is its owner, a Keycloak username,
-# a top-level group, or `hydrowf` (the platform); the name is any [a-z0-9][a-z0-9.-]* of at most 63.
+# a top-level group, or `hydrowf` (the platform); the name is [a-z0-9.-], at most 63, starting and ending with
+# a letter or digit and with no "..", ".-" or "-." (a run's name goes into a Kubernetes label value and its
+# generateName, a DNS name).
 NAMESPACE = r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?"     # GitHub's handle rule: 1-39, no dots
-NAME = r"[a-z0-9][a-z0-9.\-]{0,62}"
+NAME = r"[a-z0-9](?:[a-z0-9.\-]{0,61}[a-z0-9])?"
+NAME_SEQUENCES = ("..", ".-", "-.")                     # not in a DNS label sequence
 RESERVED_NAMESPACES = frozenset({"users", "platform", "uploads", "admin", "api"})   # bucket prefixes, routes
 
 
 def unreserved(lego_id: str) -> str:
-    """`lego_id` unless its namespace is one nobody may publish under."""
+    """`lego_id` unless its namespace is one nobody may publish under, or its name holds a sequence a DNS name
+    can't (it becomes part of a run's generateName)."""
     if namespace_of(lego_id) in RESERVED_NAMESPACES:
         raise ValueError(f"{lego_id}: the namespace {namespace_of(lego_id)!r} is reserved")
+    if any(seq in name_of(lego_id) for seq in NAME_SEQUENCES):
+        raise ValueError(f"{lego_id}: a name holds no {', '.join(repr(s) for s in NAME_SEQUENCES)}")
     return lego_id
 
 
@@ -58,6 +64,12 @@ def name_of(lego_id: str) -> str:
 def ogc_id(lego_id: str) -> str:
     """A lego id as one URL path segment, for /ogc process ids and STAC collection ids: hydrowf:ngen-run."""
     return lego_id.replace("/", ":", 1)
+
+
+def lego_id_of(ogc: str) -> str:
+    """ogc_id's inverse: hydrowf:ngen-run -> hydrowf/ngen-run. ValueError (a pydantic ValidationError) when
+    the result isn't a lego id (no ":", two of them, a bad namespace or name)."""
+    return TypeAdapter(LegoId).validate_python(ogc.replace(":", "/", 1) if ogc.count(":") == 1 else "")
 
 
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it

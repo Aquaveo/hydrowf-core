@@ -6,7 +6,7 @@ from test_argo import ENTRYPOINTS, INPUTS, LEGO_LIST, PIPELINES
 from hydrowf_core.adapters.argo import render
 from hydrowf_core.adapters.argo_runtime import pipeline_of
 from hydrowf_core.models import LEGOS
-from hydrowf_core.models.lego import LegoId, name_of, namespace_of, ogc_id
+from hydrowf_core.models.lego import LegoId, lego_id_of, name_of, namespace_of, ogc_id
 
 IDS = TypeAdapter(LegoId)
 
@@ -29,6 +29,8 @@ def test_an_id_is_a_namespace_and_a_name(lego_id):
     "a" * 40 + "/x",                     # namespaces are at most 39 long
     "alice/" + "b" * 64,                 # names at most 63
     "alice/.x", "alice/-x",
+    "alice/x-", "alice/x.",              # a name ends with a letter or digit (a Kubernetes label value)
+    "alice/a..b", "alice/a.-b", "alice/a-.b",   # sequences a DNS name can't hold (generateName)
 ])
 def test_anything_else_is_not_an_id(lego_id):
     with pytest.raises(ValidationError):
@@ -49,6 +51,13 @@ def test_the_platform_namespace_is_an_ordinary_one_here():
 def test_an_ids_halves_and_its_url_form():
     assert (namespace_of("alice/my.run"), name_of("alice/my.run")) == ("alice", "my.run")
     assert ogc_id("hydrowf/ngiab-simulation") == "hydrowf:ngiab-simulation"
+    assert lego_id_of(ogc_id("usu-hydrology/fim.depth-grids")) == "usu-hydrology/fim.depth-grids"
+
+
+@pytest.mark.parametrize("ogc", ["ngiab-simulation", "a:b:c", "hydrowf/x", ":x", "users:x", "a:x-"])
+def test_an_ogc_id_that_isnt_one_lego_id_is_refused(ogc):
+    with pytest.raises(ValueError):
+        lego_id_of(ogc)
 
 
 # ---- where ids meet names that can't hold a "/"
@@ -108,3 +117,29 @@ def test_formats_of_one_name_in_two_namespaces_are_refused():
                          "formats": ["hydrowf/ngen-cng", "alice/ngen-cng"]}]}
     with pytest.raises(ValidationError, match="two datatypes of one name"):
         LEGOS.validate_python([tool])
+
+
+# ---- reading runs back
+
+
+def test_listing_one_pipelines_runs_takes_its_id_not_a_bare_name():
+    from test_argo_runtime import runtime
+    with pytest.raises(ValueError):
+        runtime().list("ngiab-simulation")          # would match nothing, silently
+
+
+def test_a_namespaced_runs_status_carries_its_id():
+    """The recorded run predates namespaces (its bare name is the legacy case); a run render() writes now
+    carries both labels and namespaced formats."""
+    import copy
+    import json
+
+    from test_argo_runtime import SUCCEEDED, runtime
+    wf = copy.deepcopy(SUCCEEDED)
+    wf["metadata"]["labels"] = {**wf["metadata"]["labels"], "hydrowf/namespace": "hydrowf"}
+    wf["metadata"]["annotations"] = {**wf["metadata"].get("annotations", {}),
+                                     "hydrowf/formats": json.dumps({"run": "hydrowf/ngen-run@1.0.0"})}
+    status = runtime(wf).status("x")
+    assert status.pipeline == "hydrowf/ngiab-simulation"
+    assert status.formats == {"run": "hydrowf/ngen-run@1.0.0"}
+    assert runtime().status("x").pipeline == "ngiab-simulation"      # the legacy run: its bare name

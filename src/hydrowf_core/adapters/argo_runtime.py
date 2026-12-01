@@ -5,7 +5,7 @@
     runtime.status(name)      # RunStatus(phase="Running", steps={"preprocess": "Running"}, ...)
     runtime.outputs(name)     # {"run": "s3://my-bucket/<name>/<pod>/ngen-run.tgz"} once the step succeeded
     runtime.step_outputs(name)   # {"run/ngen_run": "s3://..."}: every step's outputs, intermediate ones too
-    runtime.list("ngiab-simulation")   # [RunStatus, ...] of that pipeline's runs (all pipelines without it)
+    runtime.list("hydrowf/ngiab-simulation")   # [RunStatus, ...] of that pipeline's runs (all without it)
     runtime.delete(name)
 
 The bucket is the cluster's artifact repository bucket: Argo records only the key of each output.
@@ -20,9 +20,10 @@ from datetime import datetime
 from hera.exceptions import InternalServerError
 from hera.workflows import WorkflowsService
 from hera.workflows import models as m
+from pydantic import TypeAdapter
 
 from hydrowf_core.adapters.argo import check_labels
-from hydrowf_core.models.lego import k8s_name, plain_key_parts
+from hydrowf_core.models.lego import LegoId, k8s_name, name_of, namespace_of, plain_key_parts
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -82,8 +83,9 @@ class ArgoRuntime:
     def list(self, pipeline: str | None = None, labels: Mapping[str, str] | None = None) -> list[RunStatus]:
         """The runs render() made (they carry the hydrowf/pipeline label), newest first; only
         `pipeline`'s runs (an id, <ns>/<name>) when it is given, and only those carrying every one of `labels`."""
-        if pipeline:
-            namespace, _, name = pipeline.partition("/")
+        if pipeline:                    # a lego id: a bare name (pre-namespace) would match nothing, silently
+            pipeline = TypeAdapter(LegoId).validate_python(pipeline)
+            namespace, name = namespace_of(pipeline), name_of(pipeline)
             check_labels({"hydrowf/namespace": namespace, "hydrowf/pipeline": name})
             selector = [f"hydrowf/namespace={namespace}", f"hydrowf/pipeline={name}"]
         else:

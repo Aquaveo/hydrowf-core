@@ -59,8 +59,11 @@ LegoId    = <Namespace>/<Name>                             at most 103
 
 - `LegoId` changes; `LegoRef.id`, `Port.data`, `Port.formats`, `Step.formats` and every other place that
   holds an id take the new form through it.
-- Reserved namespaces nobody may use as a user or group namespace: `hydrowf` (the platform's), `users`,
-  `platform`, `uploads` (bucket prefixes), `admin`, `api`.
+- Reserved namespaces nobody may use at all (the model refuses them): `users`, `platform`, `uploads`
+  (bucket prefixes), `admin`, `api`. `hydrowf`, the platform's, is an ordinary namespace to the model; that
+  only tool-authors publish under it is the registry's rule (section 4).
+- A name starts and ends with a letter or digit and holds no `..`, `.-` or `-.`: it goes into a Kubernetes
+  label value and a run's generateName (a DNS name).
 
 ## 4. Who a namespace belongs to (hydrowf-registry)
 

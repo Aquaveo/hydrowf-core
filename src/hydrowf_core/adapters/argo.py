@@ -557,7 +557,8 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
 
     `legos` must contain the steps' tools (registry.check has passed on them). `entrypoint(image)`
     gives the ENTRYPOINT of images whose tool leaves `command` empty. `name` names the workflow (the
-    caller's id for the run, e.g. a pygeoapi job id); without it Argo generates `<pipeline id>-xxxxx`.
+    caller's id for the run, e.g. a pygeoapi job id); without it Argo generates `<ns>-<name>-xxxxx` (the
+    API server cuts the prefix to 58 characters).
     Argo copies the name into a pod label, so keep it a DNS name of 63 characters or less.
     `labels` are the caller's own workflow labels (e.g. who submitted the run); they can't replace
     hydrowf/namespace, hydrowf/pipeline (the pipeline id's two halves) or hydrowf/version.
