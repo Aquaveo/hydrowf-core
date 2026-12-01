@@ -301,6 +301,11 @@ a location can make a run read it.
   under `users/<caller sub>/runs/<produced_by.job>/`. A user's token alone can't set it: it carries the
   step's memo key (8), which decides other people's runs, and a forged one would hand everyone whose step
   matches it the forger's bytes.
+- **Public data says when it is** (`catalog_problem`): public data with a `location` or a `url` needs
+  `extent.start_datetime` and `end_datetime` (422 otherwise), so the catalog finds all of it by time (7.2).
+  hydrowf-ogc fills `extent` from the data's manifest when it publishes an upload or a kept output (7.3).
+  Private data and Iceberg tables aren't checked, nor seeding or stored versions (a version published before the
+  rule stays as it is, and can be withdrawn).
 - An id's kind is fixed by its first version (`lego_ids.kind`, `store.py` `_claim`), so an id stays a
   datatype or data for good.
 - These rules get their own tests.
@@ -380,19 +385,25 @@ deleted (they hold no bytes).
 
 ### 7.2 STAC catalog
 
-hydrowf-ogc serves a STAC API (core, collections, item search by `bbox`, `datetime` and `collections`)
-under `/stac`, built from the registry snapshot it already holds:
+hydrowf-ogc serves a STAC API (core, collections, OGC API Features, item search) under `/stac`
+(`catalog.py`), built from the registry snapshot it already holds: anonymous calls see public data; with a
+token, the caller's own private data too.
 
 | STAC | hydrowf |
 |---|---|
-| Catalog | the platform |
-| Collection | a datatype that has public data (`ngen-run`, `fim.depth-grids`, `hydrofabric`) |
-| Item | a public data lego, with its owner, what produced it, and its title |
-| Assets | its files, linked through `/data/{id}/{version}/files/{path}` |
+| Catalog | the platform: conformance, a `child` per Collection, search links, `service-doc` |
+| Collection `<ns>:<name>` | a datatype with Items the caller may see; its extent is theirs |
+| Item `<ns>:<name>@<version>` | a data lego with a time: its owner, type, `produced_by` (a kept output), title, `hosted` |
+| Assets | hosted: its manifest's outputs (else its first 100 files, or the one object), linked through `/data/{id}/{version}/files/{path}`; a Zarr store by its `s3://` address; the manifest as `metadata` |
 
-- An Item's geometry, period and assets come from the data's manifest (`stac.py`, as for job results),
-  read once when the lego is published and cached. Without a manifest they come from `extent` (7.3); with
-  neither, the Item has assets only and no geometry.
+- An Item's time and place come from its manifest (`stac.py`, as for job results), else its `extent` (7.3).
+  Data with no time isn't an Item (public data always has one, 6.1; private data may not), nor are Iceberg
+  tables (no files or URL to be an asset); they stay in `/data`.
+- The manifest (the datatype's `item_from`) or the file list is read from the bucket **lazily**, on the first
+  request for that version, and kept (an LRU of 4096 versions keyed by id, version and location; only what
+  Items use, never the whole manifest). Reading it when published would need a publish hook, a store for it,
+  and a backfill for data published before; a version never changes, so the first read is as good. A bucket
+  that can't be read serves Items from `extent` and is left alone for 30 s (one lego's refused keys: that lego).
 - **External data** (public) is an Item too, with differences:
   - its asset is the source URL itself, not a `/data/…/files/…` link: we hold no bytes or keys for it,
     and it is public (anonymous access). An `s3://` URL is kept as given (no guessed https link:
@@ -402,22 +413,33 @@ under `/stac`, built from the registry snapshot it already holds:
     models/lego.py), so fetching it would make the catalog a way into the cluster. Its extent is what the
     publisher states (7.3);
   - `hydrowf:hosted: false` on the Item: the platform doesn't keep it, and the link may stop working.
-- Anonymous calls see public data. With a token, the caller's own private data too.
-- **STAC Browser** (Radiant Earth's open-source UI) pointed at `/stac` is the catalog UI; the studio
-  links to it. Search is done in memory over the public snapshot; a STAC database (pgstac) is for when
-  that stops fitting.
+- An Item links its data lego as `describedby` (not `alternate`, which STAC clients load as another STAC form
+  of the Item).
+- Search: `bbox` (antimeridian, 3D) or `intersects` (by the geometry's box), `datetime` (an instant or an
+  interval, open at either end), `collections`, `ids`, `limit` (capped at 1000), `token`; GET and POST, with
+  `self` and `next` links. It runs in memory over the caller's Items; past 4096 hosted versions every request
+  reads them again, and a STAC database (pgstac) is for then. One lego whose Item can't be built is left out,
+  never the catalog.
+- **STAC Browser** (Radiant Earth's open-source UI) pointed at `/stac` is the catalog UI; the studio links to
+  it. `/stac` answers any origin (CORS, every route's preflight, with the headers the browser asks for); no
+  credentials are allowed, so a page can only send a token it already holds. Signing in to STAC Browser isn't
+  wired: it shows public data.
 
 ### 7.3 `DataLego.extent`
 
-Optional, for data whose bytes don't say where and when they are (external data, an upload without a
-manifest):
+For data whose bytes don't say where and when they are (external data, an upload without a manifest).
+Required in its period for public data (6.1); hydrowf-ogc fills it from the manifest's period, and its bbox
+unless the request gives one, when it publishes public data without it (no period anywhere: 422):
 
 ```yaml
 extent: {bbox: [-125, 24, -66, 50], start_datetime: 1979-02-01T00:00:00Z, end_datetime: 2023-01-31T23:00:00Z}
 ```
 
-`bbox` is WGS84 lon/lat with west <= east, as the manifest's; the period is both ends or neither. A
-manifest, when there is one, wins over it.
+`bbox` is WGS84 lon/lat with west <= east, as the manifest's; the period is both ends or neither. For the
+catalog a manifest, when there is one, wins over it; a period UTC can't say (e.g. year 1 at +01:00) leaves the
+lego out of the catalog (refusing it at publish is a follow-up). A version is immutable, so a period is added
+by publishing a new version: cheap for external data and kept outputs (the same bytes), a re-upload for an
+upload.
 
 ## 8. Memoization (designed here, built after the catalog)
 
@@ -523,6 +545,7 @@ data lego used.
   `users/<UUID>/runs/*` (withdrawn or deleted kept outputs; Argo writes runs), its keys in a Secret (as
   `s3-reader.sh`). The sub is pinned to a UUID's shape (`????????-????-…`), since IAM's `*` spans `/`.
 - The `produced-by-writer` service account in the local Keycloak realm.
+- `local/stac-browser.sh`: STAC Browser 5.2.0 (pinned by digest) beside kind, pointed at hydrowf-ogc's `/stac`.
 - An expiry rule for uploads, if RustFS supports lifecycle (phase 6).
 
 ### 9.5 hydrowf-studio
