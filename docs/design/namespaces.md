@@ -77,7 +77,9 @@ LegoId    = <Namespace>/<Name>                             at most 103
   and whose (the user's `sub`, or the group's name). After that a namespace is never reassigned: a group
   can't take a name a user already publishes under, nor a user a group's, and a username that is later
   given to someone else (it shouldn't be, see above) doesn't inherit the namespace, since the `sub` differs.
-  `hydrowf` is recorded by the seed.
+  `hydrowf` is recorded by the seed, and so is every group that will publish (`seed --group <name>`): usernames
+  are chosen by users and groups by admins, so a group's name is reserved before a same-named user can take it.
+  If a namespace is ever taken by mistake, an admin reassigns it in the database (hydrowf-registry README).
 - `lego_ids` keeps `kind` (an id stays a datatype, a tool…), and loses `owner` and `owner_group`: the
   namespace says who may publish new versions. `?owner_group=` goes.
 - Withdraw (user-data 6.4): the namespace's owners, who may also publish where the bytes are.
@@ -120,7 +122,9 @@ The converter for `legos.yaml` prefixes every id, and every reference to one, wi
 | a user publishes under `hydrowf/` without `tool-authors` | 403 |
 | a group member publishes under the group's namespace | allowed; any member may add versions |
 | a username that isn't a valid namespace | no user namespace: 403 under it, saying why; groups still work |
-| a group named like an existing user namespace (or the reverse) | 409: the namespace is taken |
+| a group named like an existing user namespace (or the reverse) | 403: the namespace is someone else's (as for any non-owner, who learns nothing more) |
+| a name that is both a user's username and one of their groups, neither used yet | the group's: one member can't take a group's namespace for themselves |
+| a user whose username is a group's name, before the group publishes | prevented by reserving the group's namespace (section 4) |
 | a reserved namespace (`users`, `platform`…) | 422 |
 | a public `hydrowf/` tool naming `alice/shape` | 422 (section 4) |
 | an id without a namespace | 422 (the model) |
@@ -147,6 +151,7 @@ Before user-data phase 3b. Each its own PR:
 ## 10. Decisions (2026-12-01)
 
 - Lego ids are `<namespace>/<name>`; not UUIDs.
+- Publishing groups' namespaces are reserved when seeding; an admin may reassign a namespace by hand.
 - A user's namespace is their Keycloak username; groups' namespaces are their top-level group names; the
   platform's is `hydrowf`.
 - /ogc (and STAC) write ids as `<ns>:<name>`; YAML and the registry keep "/".
