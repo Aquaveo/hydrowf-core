@@ -507,8 +507,13 @@ public ones, then by id and newest version. Keys are recorded for every run; the
 turns reuse off. A registry that can't be read then runs every step (a step naming a data lego is still a 503).
 Publishing a kept output records its step's key in `produced_by.key` when the run's pipeline runs a memoizable
 tool there. The key is the workflow's `hydrowf/step-keys` annotation, trusted as written, as `hydrowf/reads` is
-for the step-key vendor: whoever may edit workflows is inside the trust boundary (signing the annotation with
-a service secret would take them out).
+for the step-key vendor: whoever may edit workflows is inside the trust boundary. That is hydrowf-ogc only
+(hydrowf-deploy's README, "What it relies on": argo-server in `client` or `sso` mode, its port reachable only
+from hydrowf-ogc), and cluster admins, who can read any secret. Signing the annotation with a service secret
+would not take an editor out: they could change the step's image, arguments or `podSpecPatch` and keep the
+signed key, so a signature would have to cover the spec too (normalised, since argo-server adds empty fields
+when it stores a workflow). That would guard only against a leaked argo-server token, and the hydrowf-ogc pod
+holds both. Not done.
 
 ### 8.4 Alternatives considered
 
