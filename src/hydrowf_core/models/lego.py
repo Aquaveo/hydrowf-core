@@ -203,7 +203,8 @@ class IcebergStorage(Strict):
 
 PLAIN_KEY = re.compile(r"[A-Za-z0-9._/-]+")   # no {{ }} (Argo expands them in keys), no spaces or escapes
 PLATFORM_PREFIX = "platform/"           # platform/<id>/<version>/...: the platform's data (tool-authors)
-USERS_PREFIX = "users/"                 # users/<sub>/...: everything of one user (runs/, data/, uploads/)
+USERS_PREFIX = "users/"                 # users/<sub>/...: one user's runs/ and data/
+UPLOADS_PREFIX = "uploads/"             # uploads/<sub>/<upload id>/...: uploads in progress, which expire
 
 
 def k8s_name(name: str) -> str:
@@ -224,7 +225,7 @@ def plain_key_parts(key: str) -> list[str] | None:
 def hosted_key(key: str | None) -> str | None:
     """`key` if it is a plain key where hosted data may live: platform/<ns>/<name>/<version>/<something> or
     users/<sub>/data/<ns>/<name>/<version>/<something> (sealed uploads) or users/<sub>/runs/<job>/<step>/
-    <something> (a job's output). Never users/<sub>/uploads/ (an upload in progress) or anywhere else. Which
+    <something> (a job's output). Never uploads/ (an upload in progress) or anywhere else. Which
     id, version and user it must name is the data lego's check (DataLego) and the registry's (whose `sub`)."""
     if key is None:
         return None

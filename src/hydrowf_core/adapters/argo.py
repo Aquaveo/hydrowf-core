@@ -61,10 +61,11 @@ from dataclasses import dataclass, field
 
 from pydantic import TypeAdapter, ValidationError
 
-from hydrowf_core.models.lego import (MEMO_KEY, PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
-                                      ExternalStorage, JobName, Lego, LegoRef, Link, Pipeline, PipelineInput, Port,
-                                      Scalar, StacStorage, Step, ToolLego, Value, chosen_format, fill, format_name,
-                                      k8s_name, name_of, namespace_of, plain_key_parts, semver, value_problem)
+from hydrowf_core.models.lego import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX, DataLego, DataSource,
+                                      DatatypeLego, ExternalStorage, JobName, Lego, LegoRef, Link, Pipeline,
+                                      PipelineInput, Port, Scalar, StacStorage, Step, ToolLego, Value, chosen_format,
+                                      fill, format_name, k8s_name, name_of, namespace_of, plain_key_parts, semver,
+                                      value_problem)
 from hydrowf_core.registry.validate import data_source_problem
 
 FILE_TYPES = ("file", "directory")
@@ -757,7 +758,7 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
     reused lego's own is in hydrowf/cached-outputs. With every step reused, the workflow runs no pod: its
     entrypoint is a suspend of 0 seconds, so the job still exists, done at once.
     """
-    if name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/")):
+    if name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/"), UPLOADS_PREFIX.rstrip("/")):
         raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {name}/")
     if owner is not None:
         if not isinstance(owner, str) or not OWNER.fullmatch(owner) or owner in (".", ".."):
