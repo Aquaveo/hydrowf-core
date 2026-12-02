@@ -22,7 +22,7 @@ from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
 from hydrowf_core.adapters.argo import check_labels
-from hydrowf_core.models.lego import LEGO_ID, k8s_name, name_of, namespace_of, plain_key_parts
+from hydrowf_core.models.lego import LEGO_ID, MEMO_KEY, k8s_name, name_of, namespace_of, plain_key_parts
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -50,6 +50,14 @@ class RunStatus:
     keep: list[str] | None = None
     # step -> the keys it reads in place (render()'s hydrowf/reads): what a step's read keys may cover
     reads: dict[str, list[str]] = field(default_factory=dict)
+    # step -> its memo key (render()'s hydrowf/step-keys): what a kept output published from it is keyed by
+    step_keys: dict[str, str] = field(default_factory=dict)
+    # "<step>/<output>" -> the data lego reused for it, id@version (hydrowf/cached): steps not run
+    cached: dict[str, str] = field(default_factory=dict)
+    # pipeline output -> the data lego reused for it, id@version (hydrowf/cached-outputs)
+    cached_outputs: dict[str, str] = field(default_factory=dict)
+    # steps not run because only reused steps read from them (hydrowf/skipped)
+    skipped: list[str] = field(default_factory=list)
     uid: str = ""                         # the Workflow object's uid (its step pods' controlling owner)
     # step -> (the name of the pod Argo made for it, that node's phase): what a pod claiming to be a step
     # must match (Argo's pod naming v2: <workflow>-<template>-<node id's hash>)
@@ -253,6 +261,46 @@ def step_formats_of(annotations: dict[str, str]) -> dict[str, str]:
     return found if all(k.count("/") == 1 for k in found) else {}
 
 
+def json_map(annotations: dict[str, str], name: str) -> dict[str, str]:
+    """An annotation holding a JSON {text: text}; {} when it is missing or isn't that shape."""
+    try:
+        found = json.loads(annotations.get(name, "{}"))
+    except ValueError:
+        return {}
+    if not isinstance(found, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in found.items()):
+        return {}
+    return found
+
+
+def skipped_of(annotations: dict[str, str]) -> list[str]:
+    """hydrowf/skipped as [step]: the steps not run because only reused steps read from them; [] when it
+    isn't that shape."""
+    try:
+        found = json.loads(annotations.get("hydrowf/skipped", "[]"))
+    except ValueError:
+        return []
+    return found if isinstance(found, list) and all(isinstance(step, str) for step in found) else []
+
+
+def step_keys_of(annotations: dict[str, str]) -> dict[str, str]:
+    """hydrowf/step-keys as {step: sha256}; {} when it is missing or any value isn't a memo key (a published
+    output carries it in produced_by: anyone who may edit workflows could change the annotation)."""
+    found = json_map(annotations, "hydrowf/step-keys")
+    return found if all(MEMO_KEY.fullmatch(v) for v in found.values()) else {}
+
+
+def cached_of(annotations: dict[str, str]) -> dict[str, str]:
+    """hydrowf/cached as {"<step>/<output>": "id@version"}; {} when it isn't that shape."""
+    found = json_map(annotations, "hydrowf/cached")
+    return found if all(k.count("/") == 1 and "@" in v for k, v in found.items()) else {}
+
+
+def cached_outputs_of(annotations: dict[str, str]) -> dict[str, str]:
+    """hydrowf/cached-outputs as {pipeline output: "id@version"}; {} when it isn't that shape."""
+    found = json_map(annotations, "hydrowf/cached-outputs")
+    return found if all("@" in v for v in found.values()) else {}
+
+
 def keep_of(annotations: dict[str, str]) -> list[str] | None:
     """The hydrowf/keep annotation as ["<step>/<output>", ...]; None when it is missing (a run rendered
     before keep) or isn't that shape."""
@@ -300,6 +348,9 @@ def run_status(wf: m.Workflow) -> RunStatus:
     common = dict(pipeline=pipeline_of(labels), labels=labels, created_at=time(meta.creation_timestamp),
                   formats=formats_of(meta.annotations or {}), reads=reads_of(meta.annotations or {}),
                   step_formats=step_formats_of(meta.annotations or {}), keep=keep_of(meta.annotations or {}),
+                  step_keys=step_keys_of(meta.annotations or {}), cached=cached_of(meta.annotations or {}),
+                  cached_outputs=cached_outputs_of(meta.annotations or {}),
+                  skipped=skipped_of(meta.annotations or {}),
                   uid=meta.uid or "")
     if status is None:                                   # the controller hasn't picked it up yet
         return RunStatus(meta.name, "Pending", **common)

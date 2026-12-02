@@ -36,8 +36,15 @@ its argument list filled in (ToolLego.argv). File and directory ports become Arg
   a port's formats have distinct names), and its storage decides the
   archive. The workflow's hydrowf/formats annotation records each pipeline output's datatype as
   id@version, the version being the latest one at render time
+- memoization (design user-data.md 8): step_keys gives each step of a `memoizable` tool its memo key, which
+  hydrowf/step-keys records (a published kept output carries it in produced_by.key). A step whose outputs are
+  reused (`hits`: data legos whose produced_by.key is its key) isn't run: the later steps read those legos as
+  data sources, and hydrowf/cached (<step>/<output> -> id@version) and hydrowf/cached-outputs (pipeline
+  output -> id@version) record them. A run with every step reused is one suspend of 0 seconds: no pod
 
 What running on Argo v4.1.6 taught us (hydrowf-platform docs/argo-findings.md):
+- a workflow whose entrypoint is a `suspend` of duration "0" succeeds at once with one Suspend node and no
+  pod (checked on kind)
 - the emissary executor needs the container `command`; with `args` only it asks the image registry
   for the ENTRYPOINT, which fails for images the registry won't describe (local, private). Pass
   `entrypoint` for tools that leave `command` empty, or the image must be in a public registry.
@@ -46,17 +53,18 @@ What running on Argo v4.1.6 taught us (hydrowf-platform docs/argo-findings.md):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import TypeAdapter, ValidationError
 
-from hydrowf_core.models.lego import (PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
-                                      ExternalStorage, JobName, Lego, Link, Pipeline, PipelineInput, Port, Scalar,
-                                      StacStorage, Step, ToolLego, Value, chosen_format, fill, format_name, k8s_name,
-                                      name_of, namespace_of, plain_key_parts, semver, value_problem)
+from hydrowf_core.models.lego import (MEMO_KEY, PLATFORM_PREFIX, USERS_PREFIX, DataLego, DataSource, DatatypeLego,
+                                      ExternalStorage, JobName, Lego, LegoRef, Link, Pipeline, PipelineInput, Port,
+                                      Scalar, StacStorage, Step, ToolLego, Value, chosen_format, fill, format_name,
+                                      k8s_name, name_of, namespace_of, plain_key_parts, semver, value_problem)
 from hydrowf_core.registry.validate import data_source_problem
 
 FILE_TYPES = ("file", "directory")
@@ -549,10 +557,175 @@ def container_template(step: Step, tool: ToolLego, scalars: dict[str, Scalar | N
     }
 
 
+MEMO_VERSION = "hydrowf-memo/1"                    # in every memo key: a new one invalidates them all
+NO_KEY = object()
+# What an s3:// input is, for memo keys: (the memo key of the step that wrote it, that step's output, the path
+# below the output's location, "" for the whole output). hydrowf-ogc gives it from the produced_by of the data
+# lego whose location covers the input; None when there is none.
+InputKey = Callable[[str], "tuple[str, str, str] | None"]
+
+
+def memo_value(port: Port, value: Scalar | None) -> Scalar | None:
+    """A value as the tool hears it: an int on a float port is that float (fill writes 1 and 1.0 alike)."""
+    if port.type == "float" and isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    return value
+
+
+def memo_input(port: Port, src: object, values: Mapping[str, Scalar | None], keys: Mapping[str, str],
+               input_key: InputKey | None) -> object:
+    """What one input port contributes to its step's memo key, or NO_KEY when it makes the step keyless. An
+    s3:// input naming a whole output counts as a link to it (the same bytes, the same entry); a file inside
+    one adds its path."""
+    if isinstance(src, DataSource):
+        return {"data": f"{src.data.id}@{src.data.version}"}
+    if isinstance(src, Link):
+        upstream = keys.get(src.step)
+        return {"link": upstream, "output": src.output} if upstream else NO_KEY
+    if isinstance(src, Value):
+        return {"value": memo_value(port, src.value)}
+    if isinstance(src, PipelineInput):
+        value = values[src.input]
+        if value is None or (port.type not in FILE_TYPES and port.type != "dataset"):
+            return {"value": memo_value(port, value)}
+        found = input_key(value) if input_key else None
+        if not found:
+            return NO_KEY
+        key, output, path = found
+        return {"link": key, "output": output, **({"path": path} if path else {})}
+    return {"value": memo_value(port, port.default)}
+
+
+def step_keys(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scalar],
+              input_key: InputKey | None = None) -> dict[str, str]:
+    """Step name -> its memo key (hydrowf-core design user-data.md 8.1), for the steps that have one: the
+    sha256 of a canonical JSON of the tool's id@version, each input (its resolved value; a data lego's
+    id@version; the upstream step's key and output; for an s3:// input, what `input_key` says wrote it) and the
+    datatype each file or directory output is written as (with its version when known). A step whose tool
+    isn't `memoizable`, or that reads anything without a key (a keyless s3:// input, a keyless upstream step),
+    has none, nor do the steps downstream of it. Equal keys mean equal bytes, as far as the tools' authors
+    say. BadInputs for inputs render would refuse."""
+    legos = list(legos)
+    tools = {(x.id, x.version): x for x in legos if isinstance(x, ToolLego)}
+    latest = latest_datatypes(legos)
+    values = pipeline_values(pipeline, inputs)
+    steps = {s.name: s for s in pipeline.steps}
+    keys: dict[str, str] = {}
+    for name in pipeline.order():
+        step = steps[name]
+        tool = tools.get(step.tool.key())
+        if tool is None or not tool.memoizable:
+            continue
+        entries = {}
+        for port in tool.inputs:
+            entry = memo_input(port, step.inputs.get(port.name), values, keys, input_key)
+            if entry is NO_KEY:
+                break
+            entries[port.name] = entry
+        else:
+            formats = {}
+            for port in tool.outputs:
+                if port.type in FILE_TYPES and (fmt := chosen_format(step, port)):
+                    formats[port.name] = f"{fmt}@{latest[fmt].version}" if fmt in latest else fmt
+            body = {"memo": MEMO_VERSION, "tool": f"{tool.id}@{tool.version}", "inputs": entries, "formats": formats}
+            canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            keys[name] = hashlib.sha256(canonical.encode()).hexdigest()
+    return keys
+
+
+@dataclass(frozen=True)
+class Reuse:
+    """What a run with reused outputs leaves out and records (reuse_plan)."""
+    skipped: frozenset[str] = frozenset()      # steps not run: reused ones, and those only they read from
+    keep: tuple[str, ...] = ()                 # the keep list without the reused outputs
+    cached: dict[str, str] = field(default_factory=dict)            # "<step>/<output>" -> id@version reused
+    cached_outputs: dict[str, str] = field(default_factory=dict)    # pipeline output -> id@version reused
+
+
+def reuse_plan(pipeline: Pipeline, tools: Mapping[tuple[str, str], ToolLego],
+               data: Mapping[tuple[str, str], DataLego | DatatypeLego], keep: Iterable[str],
+               memo_keys: Mapping[str, str], hits: Mapping[str, Mapping[str, LegoRef]]) -> Reuse:
+    """Check `memo_keys` and `hits` against the pipeline, and plan the run: a reused output must be a data lego
+    in `data`, of the datatype its step writes there, whose produced_by is that step's memo key and that
+    output; every output the run needs from a reused step (a pipeline output, a kept one, one a running step
+    reads) must be reused. A step is skipped when it is reused, or when every step that reads it is skipped
+    and nothing else needs it (none of its outputs is a pipeline output or kept). ValueError otherwise."""
+    steps = {s.name: s for s in pipeline.steps}
+    if bad := sorted(step for step, key in memo_keys.items() if step not in steps or not MEMO_KEY.fullmatch(key)):
+        raise ValueError(f"memo keys for steps the pipeline doesn't have, or not sha256: {', '.join(bad)}")
+    if unknown := sorted(set(hits) - set(steps)):
+        raise ValueError(f"reused steps the pipeline doesn't have: {', '.join(unknown)}")
+    keep_strategies(pipeline, tools, list(keep))      # a bad keep name is BadInputs, reused step or not
+    cached = {}
+    for step_name, outputs in hits.items():
+        step = steps[step_name]
+        tool = tools.get(step.tool.key())
+        if tool is None:
+            raise ValueError(f"step {step_name}: {step.tool.id}@{step.tool.version} is not a registered tool")
+        ports = {p.name: p for p in tool.outputs}
+        for output, ref in outputs.items():
+            where = f"{step_name}.{output}"
+            port = ports.get(output)
+            if port is None or port.type not in FILE_TYPES:
+                raise ValueError(f"{where} isn't a file or directory output of its tool")
+            lego = data.get(ref.key())
+            if not isinstance(lego, DataLego):
+                raise ValueError(f"{where}: {ref.id}@{ref.version} isn't a data lego given to render")
+            if lego.type.id != chosen_format(step, port):
+                raise ValueError(f"{where}: {ref.id}@{ref.version} is {lego.type.id}, not what the step writes")
+            produced = lego.produced_by
+            if produced is None or produced.key is None or produced.key != memo_keys.get(step_name) \
+                    or produced.output != output:
+                raise ValueError(f"{where}: {ref.id}@{ref.version} wasn't written by a step of this memo key "
+                                 "as this output")
+            cached[f"{step_name}/{output}"] = f"{ref.id}@{ref.version}"
+    cached_outputs = {}
+    for out, link in pipeline.outputs.items():
+        if link.step in hits:
+            if f"{link.step}/{link.output}" not in cached:
+                raise ValueError(f"output {out} comes from {link.step}.{link.output}, reused without it")
+            cached_outputs[out] = cached[f"{link.step}/{link.output}"]
+    kept = []
+    for ref in keep:                                    # keep_strategies checks every name left
+        if isinstance(ref, str) and ref in cached:
+            continue                                    # a reused output is kept already
+        if isinstance(ref, str) and ref.partition("/")[0] in hits:
+            raise ValueError(f"keep {ref}: its step is reused, and this output with it isn't")
+        kept.append(ref)
+    readers: dict[str, set[str]] = {name: set() for name in steps}
+    for step in pipeline.steps:
+        for src in step.inputs.values():
+            if isinstance(src, Link):
+                readers[src.step].add(step.name)
+    needed = {link.step for link in pipeline.outputs.values()} | {
+        ref.partition("/")[0] for ref in kept if isinstance(ref, str)}
+    skipped = set(hits)
+    for name in reversed(pipeline.order()):             # readers come after: decided first
+        if name not in skipped and name not in needed and readers[name] and readers[name] <= skipped:
+            skipped.add(name)
+    return Reuse(frozenset(skipped), tuple(kept), cached, cached_outputs)
+
+
+def reused(step: Step, hits: Mapping[str, Mapping[str, LegoRef]]) -> Step:
+    """`step` with its links to reused steps (`hits`) as {data: ...} sources: the lego reused for that
+    output. ValueError for a link to a reused step's output that has no lego."""
+    inputs = {}
+    for port, src in step.inputs.items():
+        if isinstance(src, Link) and src.step in hits:
+            lego = hits[src.step].get(src.output)
+            if lego is None:
+                raise ValueError(f"step {step.name} reads {src.step}.{src.output}, which was reused without it")
+            src = DataSource(data=lego)
+        inputs[port] = src
+    return step.model_copy(update={"inputs": inputs})
+
+
 def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scalar],
            entrypoint: Entrypoint | None = None, name: str | None = None,
            labels: Mapping[str, str] | None = None, keep_days: int | None = None,
-           reader: Reader | None = None, owner: str | None = None, keep: Iterable[str] = ()) -> dict:
+           reader: Reader | None = None, owner: str | None = None, keep: Iterable[str] = (),
+           memo_keys: Mapping[str, str] | None = None, hits: Mapping[str, Mapping[str, LegoRef]] | None = None
+           ) -> dict:
     """An Argo Workflow that runs `pipeline` once with `inputs`.
 
     `legos` must contain the steps' tools (registry.check has passed on them). `entrypoint(image)`
@@ -574,6 +747,15 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
 
     Deleting the workflow deletes its output artifacts and archived logs too (artifactGC). With
     `keep_days`, Argo deletes the workflow, and so its outputs, that many days after it finishes.
+
+    `memo_keys` (step_keys) are recorded in hydrowf/step-keys. `hits` (step -> {output: data lego}) are steps
+    whose outputs are reused, not run (memoization): they are left out, the later steps read the reused legos
+    as {data: ...} sources (they must be in `legos`), and hydrowf/cached and hydrowf/cached-outputs record
+    them, and hydrowf/skipped the steps not run because only reused steps read from them. Every output the
+    pipeline needs from a reused step must have a lego (ValueError otherwise); a `keep` of one is dropped (it
+    is kept already). hydrowf/formats still gives a reused pipeline output's datatype at its latest version: the
+    reused lego's own is in hydrowf/cached-outputs. With every step reused, the workflow runs no pod: its
+    entrypoint is a suspend of 0 seconds, so the job still exists, done at once.
     """
     if name in (PLATFORM_PREFIX.rstrip("/"), USERS_PREFIX.rstrip("/")):
         raise ValueError(f"a workflow can't be named {name!r}: its outputs would land under {name}/")
@@ -600,10 +782,16 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
     data = {(x.id, x.version): x for x in legos if isinstance(x, (DataLego, DatatypeLego))}
     values = pipeline_values(pipeline, inputs)
     steps = {s.name: s for s in pipeline.steps}
+    hits = {step: dict(outputs) for step, outputs in (hits or {}).items()}
+    plan = reuse_plan(pipeline, tools, data, list(keep), dict(memo_keys or {}), hits) if hits else None
+    if plan is None and memo_keys:
+        reuse_plan(pipeline, tools, data, (), dict(memo_keys), {})      # the keys are checked all the same
+    skipped = plan.skipped if plan else frozenset()
+    keep = list(plan.keep) if plan else list(keep)
     templates, tasks = [], []
     reads: dict[str, list[str]] = {}                # step -> the keys it reads in place
     input_types = {port.name: port.type for port in pipeline.inputs}
-    links_in_place = in_place_links(pipeline, tools)
+    links_in_place = {(s, out) for s, out in in_place_links(pipeline, tools) if s not in skipped}
     gc = keep_strategies(pipeline, tools, list(keep))
     if links_in_place and not name:
         step, output = min(links_in_place)
@@ -611,7 +799,9 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
                                  "(render's name): the reading step's argument and read keys name its key")
     linked: dict[tuple[str, str], str] = {}         # (step, output) -> its key, for the steps that read it
     for step_name in pipeline.order():
-        step = steps[step_name]
+        if step_name in skipped:                    # reused, or only reused steps read it: not run
+            continue
+        step = reused(steps[step_name], hits)
         tool = tools.get(step.tool.key())
         if tool is None:
             raise UnsupportedForArgo(f"step {step_name}: {step.tool.id}@{step.tool.version} is not a registered tool")
@@ -644,8 +834,10 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
             task["arguments"] = {"artifacts": [{"name": k8s_name(n), **src} for n, src in artifacts.items()]}
         tasks.append(task)
 
-    outputs = {out: f"{link.step}/{k8s_name(link.output)}" for out, link in pipeline.outputs.items()}
+    outputs = {out: f"{link.step}/{k8s_name(link.output)}" for out, link in pipeline.outputs.items()
+               if link.step not in hits}
     formats = output_formats(pipeline, legos)
+    main = {"name": "main", "dag": {"tasks": tasks}} if tasks else {"name": "main", "suspend": {"duration": "0"}}
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Workflow",
@@ -660,12 +852,18 @@ def render(pipeline: Pipeline, legos: Iterable[Lego], inputs: Mapping[str, Scala
                 "hydrowf/step-formats": json.dumps(step_formats(pipeline, tools, latest_datatypes(legos))),
                 "hydrowf/keep": json.dumps(sorted(f"{s}/{o}" for (s, o), g in gc.items() if g == "Never")),
                 **({"hydrowf/reads": json.dumps(reads)} if reads else {}),   # step -> keys it reads in place
+                **({"hydrowf/step-keys": json.dumps(dict(memo_keys))} if memo_keys else {}),   # step -> memo key
+                # "<step>/<output>" -> the data lego reused for it; pipeline output -> the same
+                **({"hydrowf/cached": json.dumps(plan.cached),
+                    "hydrowf/cached-outputs": json.dumps(plan.cached_outputs),
+                    # not run because only reused steps read from them (not reused themselves)
+                    "hydrowf/skipped": json.dumps(sorted(plan.skipped - set(hits)))} if plan else {}),
             },
         },
         "spec": {
             "entrypoint": "main",
             "artifactGC": {"strategy": "OnWorkflowDeletion"},
             **({"ttlStrategy": {"secondsAfterCompletion": keep_days * 86400}} if keep_days is not None else {}),
-            "templates": [{"name": "main", "dag": {"tasks": tasks}}] + templates,
+            "templates": [main] + templates,
         },
     }
