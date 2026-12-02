@@ -470,8 +470,13 @@ input misses from that step on. `render` records each memoizable step's key in `
 ### 8.2 Which steps
 
 - `ToolLego.memoizable: bool = False`, set by the tool's author: the same inputs give the same bytes (no
-  randomness, no live data). `hydrofabric-subset`, `ngiab-to-cng`, `cng-to-ngen` qualify;
-  `ngiab-calibrate` doesn't.
+  randomness, no live data). `hydrofabric-subset` and `cng-to-ngen` would qualify; `ngiab-calibrate` doesn't, nor
+  does `ngiab-to-cng`: it writes the run's id (`{run}`) into its output, and a memoizable tool can't take
+  `{run}` (`check_tool`). A lego version never changes, so marking a tool is a new version, and a pipeline
+  uses it from a new version too. The key names the tool by id@version, trusting its image not to change, so
+  a memoizable tool's image must be pinned by digest (nothing checks it yet). None of the shipped legos is
+  marked yet: `hydrofabric-subset`'s image is a placeholder tag, and `cng-to-ngen` only reads `ngiab-to-cng`
+  outputs, which never have a key.
 - A step that reads an `s3://` input with no key (a caller's file that isn't a data lego with
   `produced_by`) has no key and always runs.
 - External data counts by `id@version`: publishing a version of external data claims its content doesn't
@@ -494,6 +499,16 @@ step writes, whose `produced_by` is that step's key and output; every output the
 isn't run either (unless one of its outputs is a pipeline output or kept): a hit on `run` saves `preprocess`
 too. A run with every step reused is a workflow whose entrypoint is a `suspend` of 0 seconds: no pod, done at
 once (checked on kind, Argo v4.1.6). hydrowf/step-keys, hydrowf/cached and hydrowf/cached-outputs record it.
+
+As built in hydrowf-ogc (`manager.py`, docs/ogc.md "Reusing earlier outputs"): the live data legos are read once at
+execute (`data_now`, the caller's token), for the withdrawn-data check and for memo. An `s3://` input's key is the
+`produced_by` of the live lego holding it (`data.holding`). Among matching legos the caller's own come first, then
+public ones, then by id and newest version. Keys are recorded for every run; the execute body's `"memo": false`
+turns reuse off. A registry that can't be read then runs every step (a step naming a data lego is still a 503).
+Publishing a kept output records its step's key in `produced_by.key` when the run's pipeline runs a memoizable
+tool there. The key is the workflow's `hydrowf/step-keys` annotation, trusted as written, as `hydrowf/reads` is
+for the step-key vendor: whoever may edit workflows is inside the trust boundary (signing the annotation with
+a service secret would take them out).
 
 ### 8.4 Alternatives considered
 
