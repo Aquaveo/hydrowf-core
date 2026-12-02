@@ -179,13 +179,14 @@ models. Nothing is stored beyond kind, so:
 ```
 <bucket>/
 ├── platform/<id>/<version>/<copy id>/…        platform data (tool-authors)
-└── users/<sub>/                               everything of one user: one prefix, one quota sum
+├── uploads/<sub>/<upload id>/…                an upload in progress: expires a day or so after it is written
+└── users/<sub>/                               one user's runs and data
     ├── runs/<job>/<step>/<output>/…           job outputs (a .tgz output: …/<output>/<output>.tgz)
-    ├── data/<id>/<version>/<copy id>/…        uploaded data, once published
-    └── uploads/<upload id>/…                  an upload in progress
+    └── data/<id>/<version>/<copy id>/…        uploaded data, once published
 ```
 
-The top level says who owns it; the next says what it is.
+The top level says what lifetime it has and who owns it; the next says what it is. A user's quota sums
+`users/<sub>/` and `uploads/<sub>/`.
 
 - **Jobs write only under `users/<sub>/runs/`.** `render` sets every output artifact's key (today only
   `archive: none` outputs get one, `argo.py` `output_artifact`; a `.tgz` output takes Argo's default key
@@ -200,13 +201,19 @@ The top level says who owns it; the next says what it is.
   `test_credentials.py`, `test_stepkeys.py`).
 - `<sub>` is the Keycloak `sub` (a UUID). One that isn't a plain key part is refused, and uploads need a
   UUID: the writer's policy pins that segment's length (`users/????????-????-????-????-????????????/data/*`,
-  and `uploads/*`), because IAM's `*` spans `/`. `users/*/data/*` would also match a job output with a `data`
+  and `uploads/????????-…/*`), because IAM's `*` spans `/`. `users/*/data/*` would also match a job output with a `data`
   folder anywhere inside (`users/<sub>/runs/<job>/fim/depth/data/x.tif`); with `?` (one character each)
   `/data/` can only be the third segment, where a run has `/runs/`. Checked on kind: uploads, `data/` and
   `platform/` allowed; run outputs with `data` or `uploads` segments, listing a job, and a non-UUID sub refused.
-- The upload lifecycle rule: S3 filters take a literal prefix, so on EKS the rule names `users/` and a
-  tag the upload keys must set (`hydrowf-upload=1`). Whether RustFS has lifecycle rules is checked on kind
-  (phase 6).
+- **Uploads in progress are outside `users/`** so that one lifecycle rule expires them: a rule's filter is a
+  literal prefix (and tags), so under `users/<sub>/uploads/` it would have to name `users/` and a tag every
+  upload object carries, and nothing makes an S3 client tag (an `UploadPart` carries no tags, so a policy
+  requiring them would refuse multipart uploads). The rule (hydrowf-deploy `s3-writer.sh`, `uploads-expire`):
+  prefix `uploads/`, `Expiration` 1 day (counted from the next midnight UTC, so 1 to 2 days),
+  `AbortIncompleteMultipartUpload` 1 day. Checked on kind (RustFS
+  1.0.5): stored, and objects an upload key writes, multipart included, carry its `expiry-date`; `data/`
+  objects don't. `render` refuses a workflow named `uploads`, as `users` and `platform`: an owner-less
+  run's outputs would land under `<name>/`.
 
 ## 4. Runs
 
@@ -249,7 +256,7 @@ immutable. A kept output may be published once (a second publish of the same loc
 ## 5. Uploads
 
 1. `POST /data/uploads` (token): a new upload id and STS **write** keys for
-   `users/<sub>/uploads/<upload id>/` only (`PutObject`, multipart, `ListBucket` and `GetObject` there),
+   `uploads/<sub>/<upload id>/` only (`PutObject`, multipart, `ListBucket` and `GetObject` there),
    15 minutes, `Cache-Control: no-store`. Refused (413) when the caller is at their quota.
 2. The client writes with any S3 client: a Zarr store or a folder of Parquet files is many objects. Object
    names are plain keys (letters, digits, `-_./`, no empty, `.` or `..` part), since each becomes part of a
@@ -271,7 +278,7 @@ Uploads are copied because their keys can't be revoked: keys issued before publi
 up to 15 minutes. The published copy is under `data/`, which no key covers.
 
 **Platform data** comes the same way: a caller in `tool-authors` publishes with `{"for": "platform"}`; the
-upload is `users/<sub>/uploads/<upload id>/` as any other (its keys are the same either way, so `for` is the
+upload is `uploads/<sub>/<upload id>/` as any other (its keys are the same either way, so `for` is the
 publish request's), and the copy goes to `platform/<id>/<version>/<copy id>/` instead, owned by the group
 `tool-authors`.
 
@@ -319,14 +326,15 @@ a location can make a run read it.
 
 ### 6.3 Quota
 
-- Usage is the size of everything under `users/<sub>/` (one listing with the reader keys, summed), cached per
+- Usage is the size of everything under `users/<sub>/` and `uploads/<sub>/` (two listings with the reader
+  keys, summed), cached per
   user for a minute. `platform/` has no quota. Deleting data, dismissing a job and publishing an upload drop
   the cached usage; a listing that one of them overtook is never cached.
 - `quota.gb: 50` in the manager config (it needs `downloads`, whose keys list the sizes). At it, new upload
   keys and executions are refused (413, "you're using N of 50 GB (runs …, data …, uploads …)"); publishing an
   upload only past it (5). Publishing a kept output adds no bytes and isn't refused. A bucket that can't be
   listed refuses (503), never passes. Evicting old jobs to make room is #24372.
-- `GET /data/usage`: the caller's usage by part, in bytes: `runs`, `data`, `uploads` (the bucket's folders;
+- `GET /data/usage`: the caller's usage by part, in bytes: `runs`, `data`, `uploads` (`users/<sub>/runs/`, `users/<sub>/data/`, `uploads/<sub>/`;
   kept outputs are under `runs/`, telling them apart would need Argo per job), `other`, `total`, `quota`.
 
 ### 6.4 Delete and withdraw
@@ -557,7 +565,7 @@ holds both. Not done.
 - `registry/legos.yaml` rewritten (2.6).
 - Config, under `server.manager.connection`:
   ```yaml
-  uploads: {role_arn: arn:aws:iam::123456789012:role/hydrowf-writer}   # writes users/* and platform/*
+  uploads: {role_arn: arn:aws:iam::123456789012:role/hydrowf-writer}   # writes uploads/*, users/*, platform/*
   quota: {gb: 50}
   ```
   The writer's keys: `HYDROWF_S3_WRITER_ACCESS_KEY` / `_SECRET_KEY` on kind, the pod's role on EKS.
@@ -574,12 +582,12 @@ holds both. Not done.
 ### 9.4 hydrowf-deploy
 
 - `local/s3-writer.sh` and its policy: RustFS user `hydrowf-writer` with Put, Get, Delete, multipart and
-  List on `users/<UUID>/uploads/*`, `users/<UUID>/data/*` and `platform/*`, and Delete alone on
+  List on `uploads/<UUID>/*`, `users/<UUID>/data/*` and `platform/*`, and Delete alone on
   `users/<UUID>/runs/*` (withdrawn or deleted kept outputs; Argo writes runs), its keys in a Secret (as
   `s3-reader.sh`). The sub is pinned to a UUID's shape (`????????-????-…`), since IAM's `*` spans `/`.
 - The `produced-by-writer` service account in the local Keycloak realm.
 - `local/stac-browser.sh`: STAC Browser 5.2.0 (pinned by digest) beside kind, pointed at hydrowf-ogc's `/stac`.
-- An expiry rule for uploads, if RustFS supports lifecycle (phase 6).
+- The uploads expiry rule (3), set by `s3-writer.sh`; on EKS the same rule, merged with the bucket's others.
 
 ### 9.5 hydrowf-studio
 
@@ -588,7 +596,7 @@ holds both. Not done.
 
 ## 10. Security
 
-- Users write only `users/<sub>/uploads/<upload id>/`, with keys whose policy names that prefix. Every
+- Users write only `uploads/<sub>/<upload id>/`, with keys whose policy names that prefix. Every
   other key is written by Argo (job outputs, under `users/<sub>/runs/`) or hydrowf-ogc (published copies).
 - The service sets `location`, `owner`, `produced_by` and (for kept outputs) `type`; the client's values
   for them are ignored or refused.
@@ -677,3 +685,8 @@ Each phase is its own PR, tested before the next.
 - The field for what produced an output is `produced_by`; only hydrowf-ogc sets it.
 - Memoization reuses only kept and published outputs (own and public); designed here, built after the
   catalog.
+
+Later:
+
+- (2026-12-01) Uploads in progress move to `uploads/<sub>/`, out of `users/<sub>/`, so that one prefix
+  rule expires them without tags (3); they still count toward their owner's quota.

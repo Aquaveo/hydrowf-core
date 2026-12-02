@@ -87,7 +87,7 @@ def task(workflow):
     "conus.gpkg", "managed/conus-gpkg/2.2.0/x", "platform", "platform/hydrowf/conus-gpkg/2.2.0/", "platform/../users/x",
     "platform//conus-gpkg/2.2.0/x", "platform/hydrowf/conus-gpkg/2.2.0/a b", "platform/{{x}}/2.2.0/x",
     "/platform/conus-gpkg/2.2.0/x", "platform/./conus-gpkg/2.2.0/x",
-    "users/u1/uploads/up1/x/y", "users/u1/other/a/b/c", "users/u1/data/hydrowf/conus-gpkg/2.2.0",
+    "users/u1/uploads/up1/x/y", "uploads/u1/up1/x/y", "users/u1/other/a/b/c", "users/u1/data/hydrowf/conus-gpkg/2.2.0",
     "users/u1/runs/j/s/", "platform/hydrowf/conus-gpkg/2.2.0",
 ])
 def test_a_location_is_a_plain_key_where_hosted_data_lives(location):
@@ -377,7 +377,7 @@ def test_urls_and_locations_have_a_length_limit(field, value):
         LEGOS.validate_python([bad])
 
 
-@pytest.mark.parametrize("name", ["platform", "users"])
+@pytest.mark.parametrize("name", ["platform", "users", "uploads"])
 def test_no_workflow_is_named_after_a_hosted_prefix(name):
     legos = registry("file", "conus-gpkg")
     with pytest.raises(ValueError, match=f"can't be named '{name}'"):
