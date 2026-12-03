@@ -6,6 +6,9 @@
     runtime.outputs(name)     # {"run": "s3://my-bucket/<name>/<pod>/ngen-run.tgz"} once the step succeeded
     runtime.step_outputs(name)   # {"run/ngen_run": "s3://..."}: every step's outputs, intermediate ones too
     runtime.list("hydrowf/ngiab-simulation")   # [RunStatus, ...] of that pipeline's runs (all without it)
+    runtime.suspend(name)     # no new step starts; a running one finishes and uploads its outputs
+    runtime.resume(name)      # carries on at the next step
+    runtime.stop(name)        # ends a run (Failed) without collecting the outputs it kept
     runtime.delete(name)
 
 The bucket is the cluster's artifact repository bucket: Argo records only the key of each output.
@@ -26,6 +29,9 @@ from hydrowf_core.models.lego import LEGO_ID, MEMO_KEY, k8s_name, name_of, names
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
+BUSY = ("Pending", "Running")                       # step phases of a pod still at work
+# Argo's message for a run ended by stop(), whatever message the stop request carried (v4.1.6)
+STOPPED = "Stopped with strategy 'Stop'"
 
 
 @dataclass(frozen=True)
@@ -62,10 +68,18 @@ class RunStatus:
     # step -> (the name of the pod Argo made for it, that node's phase): what a pod claiming to be a step
     # must match (Argo's pod naming v2: <workflow>-<template>-<node id's hash>)
     step_pods: dict[str, tuple[str, str]] = field(default_factory=dict)
+    suspended: bool = False               # suspend()ed and not resume()d (the workflow's spec.suspend)
+    # a suspended run with no step at work: since when (see paused_since()); None otherwise
+    paused_since: datetime | None = None
 
     @property
     def finished(self) -> bool:
         return self.phase in FINISHED
+
+    @property
+    def stopped(self) -> bool:
+        """Ended by stop(), rather than by a step failing or by delete()'s terminate."""
+        return self.finished and self.message.startswith(STOPPED)
 
 
 class ArgoRuntime:
@@ -123,6 +137,30 @@ class ArgoRuntime:
                 if not self.status(name).finished:      # not the race: a real failure
                     raise
         self.service.delete_workflow(name=name, namespace=self.namespace)
+
+    def suspend(self, name: str) -> None:
+        """Start no new step. A step already running finishes and uploads its outputs; the run stays Running,
+        and nothing is collected, until resume() or stop()."""
+        self.service.suspend_workflow(
+            name=name, req=m.WorkflowSuspendRequest(name=name, namespace=self.namespace), namespace=self.namespace)
+
+    def resume(self, name: str) -> None:
+        """Carry a suspended run on at its next step; the steps that finished aren't run again."""
+        self.service.resume_workflow(
+            name=name, req=m.WorkflowResumeRequest(name=name, namespace=self.namespace), namespace=self.namespace)
+
+    def stop(self, name: str) -> None:
+        """End a run: it fails (RunStatus.stopped), and its finish time starts the retention clock. Unlike
+        delete()'s terminate it still runs exit handlers; its kept outputs stay, the rest follow artifactGC.
+        Argo replaces the reason with STOPPED, so the caller keeps its own. A run that completes before the stop
+        lands (Argo refuses with a 500, as for delete()'s terminate) is left as it ended."""
+        try:
+            self.service.stop_workflow(
+                name=name, req=m.WorkflowStopRequest(name=name, namespace=self.namespace),
+                namespace=self.namespace)
+        except InternalServerError:
+            if not self.status(name).finished:          # not the race: a real failure
+                raise
 
     def outputs(self, name: str) -> dict[str, str]:
         """Pipeline output name -> s3://<bucket>/<key>, for each output whose step has succeeded.
@@ -334,6 +372,20 @@ def step_pods(workflow: str, nodes: list) -> dict[str, tuple[str, str]]:
     return found
 
 
+def paused_since(suspended: bool, pods: list, started_at: datetime | None,
+                 created_at: datetime | None) -> datetime | None:
+    """Since when a run has been paused: suspended, with no step pod at work (BUSY). Argo records no time for
+    a suspend, so this is when the run went idle: its last step's finish, else its start, else its creation.
+    None while it isn't suspended, or while a step it started before the suspend still runs; a pod that stays
+    Pending (unschedulable, an image it can't pull) keeps it None, and the run is never stopped for it.
+
+    `pods` are the run's Pod nodes (m.NodeStatus: phase, finished_at)."""
+    if not suspended or any((n.phase or "Pending") in BUSY for n in pods):
+        return None
+    finished = [t for n in pods if (t := time(n.finished_at))]
+    return max(finished, default=None) or started_at or created_at
+
+
 def pipeline_of(labels: Mapping[str, str]) -> str:
     """The pipeline id a run's labels name: <hydrowf/namespace>/<hydrowf/pipeline>; the bare name for runs
     rendered before namespaces (no hydrowf/namespace label); "" without one."""
@@ -352,11 +404,14 @@ def run_status(wf: m.Workflow) -> RunStatus:
                   cached_outputs=cached_outputs_of(meta.annotations or {}),
                   skipped=skipped_of(meta.annotations or {}),
                   uid=meta.uid or "")
+    suspended = bool(wf.spec.suspend) and (status is None or status.phase not in FINISHED)
     if status is None:                                   # the controller hasn't picked it up yet
-        return RunStatus(meta.name, "Pending", **common)
+        return RunStatus(meta.name, "Pending", **common, suspended=suspended,
+                         paused_since=paused_since(suspended, [], None, common["created_at"]))
     pods = [n for n in (status.nodes or {}).values() if n.type == "Pod"]
     steps = {n.display_name: n.phase or "Pending" for n in pods}
     return RunStatus(meta.name, status.phase or "Pending", status.message or "", steps, **common,
-                     step_pods=step_pods(meta.name, pods),
+                     step_pods=step_pods(meta.name, pods), suspended=suspended,
+                     paused_since=paused_since(suspended, pods, time(status.started_at), common["created_at"]),
                      started_at=time(status.started_at), finished_at=time(status.finished_at),
                      progress=progress(steps, plan(wf), status.progress or ""))
