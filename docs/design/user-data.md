@@ -33,8 +33,8 @@ table.
    catalog that a STAC Browser shows, and in their own pipelines.
 6. **An owner can delete their data.** Public data is withdrawn, not silently broken.
 
-Non-goals: evicting a user's old jobs when they are over quota (#24372; this work refuses new data
-instead, 6.3); group sharing; private external sources (stored credentials); Iceberg reads at run time;
+Non-goals: deleting a user's data when they are over quota (their running jobs pause instead, 6.3); group
+sharing; private external sources (stored credentials); Iceberg reads at run time;
 the studio's forms and buttons (they follow this work).
 
 ## 2. Datatypes and data
@@ -333,7 +333,26 @@ a location can make a run read it.
 - `quota.gb: 50` in the manager config (it needs `downloads`, whose keys list the sizes). At it, new upload
   keys and executions are refused (413, "you're using N of 50 GB (runs …, data …, uploads …)"); publishing an
   upload only past it (5). Publishing a kept output adds no bytes and isn't refused. A bucket that can't be
-  listed refuses (503), never passes. Evicting old jobs to make room is #24372.
+  listed refuses (503), never passes.
+- **Running jobs pause at the quota; no data is ever deleted to make room.** A step can write past the quota
+  (sizes are only known once it uploads), so /ogc checks every `quota.check_seconds` (30) the owners of
+  running jobs, and suspends (`ArgoRuntime.suspend`) the running jobs of an owner at or over it. A
+  suspended job starts no new step; a step already running finishes and uploads its outputs (so a job can
+  end a step over the quota), and nothing is collected while it waits. Its status says why and what to do:
+  "paused: you're using N of 50 GB; delete data, then resume this job". `POST /ogc/jobs/{id}/resume`
+  resumes it at its next step, nothing rerun: 409 if it isn't paused, 413 while the owner is still at the
+  quota.
+- **A job paused `quota.pause_days` (2) is stopped** (`ArgoRuntime.stop`): it fails, its kept outputs stay,
+  the rest go as for any finished job (2.5), and the 30-day retention starts. Argo records no time for a
+  suspend and has no call to annotate a workflow, so the clock is `RunStatus.paused_since`: when the suspended
+  job went idle (its last step's finish, else its start, else its creation). A job paused again before the
+  step after a resume starts counts from its earlier idle time (the resume needs room, so this takes another
+  of the owner's jobs writing past the quota meanwhile). A step whose pod stays Pending (unschedulable, an
+  image it can't pull) keeps the clock from starting, so that job is never stopped; it writes nothing. Argo
+  also drops a stop's message; a stopped job is the one whose message is Argo's `Stopped with strategy 'Stop'`
+  (`RunStatus.stopped`): /ogc uses stop for nothing else (deleting a job terminates it).
+- Pausing rather than stopping at once keeps the job's intermediate outputs: stopping completes the job,
+  and Argo collects the intermediate outputs nobody kept when a job completes.
 - `GET /data/usage`: the caller's usage by part, in bytes: `runs`, `data`, `uploads` (`users/<sub>/runs/`, `users/<sub>/data/`, `uploads/<sub>/`;
   kept outputs are under `runs/`, telling them apart would need Argo per job), `other`, `total`, `quota`.
 

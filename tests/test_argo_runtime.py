@@ -24,12 +24,14 @@ LABELS = SUCCEEDED["metadata"]["labels"]          # what render() set on the rec
 
 class StubService:
     """Answers get_workflow and list_workflows from recorded responses; keeps every create, list,
-    terminate and delete request."""
+    terminate, delete, suspend, resume and stop request."""
 
     def __init__(self, workflow, listed=()):
         self.workflow = workflow
         self.listed = list(listed)
         self.created, self.list_calls, self.deleted, self.terminated = [], [], [], []
+        self.changed = []                     # every suspend, resume and stop request, in order
+        self.on_stop = None                   # a test's stand-in for Argo answering a stop
         self.on_terminate = None              # a test's stand-in for Argo answering a terminate
 
     def get_workflow(self, name, namespace=None):
@@ -47,6 +49,17 @@ class StubService:
         self.terminated.append((name, req.name, namespace))
         if self.on_terminate:
             self.on_terminate(self)
+
+    def suspend_workflow(self, name, req, namespace=None):
+        self.changed.append(("suspend", name, req.name, namespace))
+
+    def resume_workflow(self, name, req, namespace=None):
+        self.changed.append(("resume", name, req.name, namespace))
+
+    def stop_workflow(self, name, req, namespace=None):
+        self.changed.append(("stop", name, req.name, namespace))
+        if self.on_stop:
+            self.on_stop(self)
 
     def create_workflow(self, req, namespace=None):
         self.created.append((req, namespace))
@@ -297,3 +310,101 @@ def test_a_step_with_two_pods_names_none():                # defensive: Argo nam
     run = next(n for n in nodes.values() if n.get("displayName") == "run")
     nodes[f"{NAME}-111"] = {**run, "id": f"{NAME}-111", "name": f"{NAME}.run(1)"}       # a retry
     assert "run" not in runtime(wf).status(NAME).step_pods
+
+
+def paused(**steps):
+    """The recorded run, suspended, with `steps` as step -> (phase, finishedAt or None); spec.suspend set."""
+    wf = while_run_is("Running")
+    wf["spec"] = {"suspend": True}
+    nodes = wf["status"]["nodes"]
+    for node_id, node in list(nodes.items()):
+        if node["type"] == "Pod":
+            if node["displayName"] not in steps:
+                del nodes[node_id]                         # not created yet: suspended before it
+                continue
+            node["phase"], finished = steps[node["displayName"]]
+            node.pop("finishedAt", None)
+            if finished:
+                node["finishedAt"] = finished
+    return wf
+
+
+@pytest.mark.parametrize("change", ["suspend", "resume", "stop"])
+def test_suspend_resume_and_stop_ask_argo_about_the_run(change):
+    rt = runtime(while_run_is("Running"))
+    getattr(rt, change)(NAME)
+    assert rt.service.changed == [(change, NAME, NAME, "argo")]
+
+
+def test_a_stop_that_a_completing_run_overtook_is_not_an_error():
+    def finish_then_refuse(service):        # Argo: "cannot shutdown a completed workflow", a 500
+        service.workflow["status"]["phase"] = "Succeeded"
+        raise InternalServerError("cannot shutdown a completed workflow", 500)
+    rt = runtime(while_run_is("Running"))
+    rt.service.on_stop = finish_then_refuse
+    rt.stop(NAME)
+
+
+def test_a_stop_that_fails_for_a_running_run_is_an_error():
+    def refuse(service):
+        raise InternalServerError("etcd unavailable", 500)
+    rt = runtime(while_run_is("Running"))
+    rt.service.on_stop = refuse
+    with pytest.raises(InternalServerError):
+        rt.stop(NAME)
+
+
+def test_a_run_is_not_suspended_unless_argo_says_so():
+    status = runtime(while_run_is("Running")).status(NAME)
+    assert (status.suspended, status.paused_since) == (False, None)
+
+
+def test_a_suspended_run_is_paused_since_its_last_step_finished():
+    wf = paused(preprocess=("Succeeded", "2026-11-15T00:31:00Z"), run=("Succeeded", "2026-11-15T00:39:00Z"))
+    status = runtime(wf).status(NAME)
+    assert status.phase == "Running"                        # Argo keeps a suspended run Running
+    assert (status.suspended, status.paused_since) == (True, at("2026-11-15T00:39:00Z"))
+
+
+def test_a_failed_step_counts_as_finished_for_the_pause():
+    wf = paused(preprocess=("Succeeded", "2026-11-15T00:31:00Z"), run=("Failed", "2026-11-15T00:35:00Z"))
+    assert runtime(wf).status(NAME).paused_since == at("2026-11-15T00:35:00Z")
+
+
+@pytest.mark.parametrize("busy", ["Running", "Pending", None])        # no phase yet: as run_status(), Pending
+def test_a_suspended_run_is_not_paused_while_a_step_still_works(busy):
+    # the suspend lets a running step finish and upload its outputs: the clock starts after it
+    wf = paused(preprocess=("Succeeded", "2026-11-15T00:31:00Z"), run=(busy, None))
+    status = runtime(wf).status(NAME)
+    assert (status.suspended, status.paused_since) == (True, None)
+
+
+def test_a_run_suspended_before_its_first_step_is_paused_since_it_started():
+    status = runtime(paused()).status(NAME)
+    assert status.paused_since == at(SUCCEEDED["status"]["startedAt"])
+
+
+def test_a_run_suspended_before_the_controller_sees_it_is_paused_since_it_was_made():
+    wf = {"metadata": copy.deepcopy(SUCCEEDED["metadata"]), "spec": {"suspend": True}}
+    status = runtime(wf).status(NAME)
+    assert (status.phase, status.suspended) == ("Pending", True)
+    assert status.paused_since == at(SUCCEEDED["metadata"]["creationTimestamp"])
+
+
+def test_a_finished_run_is_not_suspended():                 # spec.suspend outlives a stop
+    wf = copy.deepcopy(SUCCEEDED)
+    wf["spec"] = {"suspend": True}
+    status = runtime(wf).status(NAME)
+    assert (status.suspended, status.paused_since) == (False, None)
+
+
+@pytest.mark.parametrize("phase, message, stopped", [
+    ("Failed", "Stopped with strategy 'Stop'", True),
+    ("Failed", "Stopped with strategy 'Terminate'", False),          # delete()
+    ("Failed", "child 'run' failed", False),
+    ("Running", "", False),
+])
+def test_a_run_ended_by_stop_says_so(phase, message, stopped):
+    wf = copy.deepcopy(SUCCEEDED)
+    wf["status"]["phase"], wf["status"]["message"] = phase, message
+    assert runtime(wf).status(NAME).stopped is stopped
