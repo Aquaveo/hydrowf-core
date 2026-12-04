@@ -5,16 +5,16 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from hydrowf_core.models import LEGOS, ToolLego
-from hydrowf_core.models.lego import fill, value_problem
+from hydrowf_core.models import ENTRIES, Tool
+from hydrowf_core.models.entries import fill, value_problem
 
-FIXTURE = LEGOS.validate_python(yaml.safe_load((Path(__file__).parent / "fixtures" / "legos.yaml").read_text()))
-TOOLS = {x.id: x for x in FIXTURE if isinstance(x, ToolLego)}
+FIXTURE = ENTRIES.validate_python(yaml.safe_load((Path(__file__).parent / "fixtures" / "entries.yaml").read_text()))
+TOOLS = {x.id: x for x in FIXTURE if isinstance(x, Tool)}
 
 TOOL = {"kind": "tool", "id": "hydrowf/t", "version": "0.1.0", "title": "t", "image": "busybox:1.36"}
 
 
-def port(name, type_="string", **extra):
+def param(name, type_="string", **extra):
     return {"name": name, "type": type_, **extra}
 
 
@@ -26,44 +26,44 @@ def values(tool, **given):
 @pytest.mark.parametrize("bad, message", [
     ({**TOOL, "args": ["{nope}"]}, r"\{nope\} is not an input"),
     ({**TOOL, "env": {"A": "{nope}"}}, r"env A .*\{nope\} is not an input"),
-    ({**TOOL, "inputs": [port("m", optional=True)], "args": ["{m}"]}, "is optional; put it in a group with when: m"),
+    ({**TOOL, "inputs": [param("m", optional=True)], "args": ["{m}"]}, "is optional; put it in a group with when: m"),
     ({**TOOL, "args": [{"when": "nope", "args": ["-x"]}]}, "when 'nope' is not an input"),
     ({**TOOL, "command": ["run", "{x}"]}, "placeholders go in `args`"),
-    ({**TOOL, "inputs": [port("x"), port("x")]}, "input names must be unique"),
-    ({**TOOL, "inputs": [port("cpu", "int")]}, "reserved for the runtime"),
-    ({**TOOL, "outputs": [port("o", "directory", data="hydrowf/d")]}, "a directory output needs a `path`"),
-    ({**TOOL, "inputs": [port("s", path="x")]}, "only file/directory ports have a `path`"),
-    ({**TOOL, "inputs": [port("f", "file", data="hydrowf/d", path="/etc/passwd")]}, "must be a relative path"),
+    ({**TOOL, "inputs": [param("x"), param("x")]}, "input names must be unique"),
+    ({**TOOL, "inputs": [param("cpu", "int")]}, "reserved for the runtime"),
+    ({**TOOL, "outputs": [param("o", "directory", data="hydrowf/d")]}, "a directory output needs a `path`"),
+    ({**TOOL, "inputs": [param("s", path="x")]}, "only file/directory parameters have a `path`"),
+    ({**TOOL, "inputs": [param("f", "file", data="hydrowf/d", path="/etc/passwd")]}, "must be a relative path"),
     ({**TOOL, "files": {"a/../../x": ""}}, "'..' is not allowed"),
     ({**TOOL, "workdir": "work"}, "must be an absolute path"),
-    ({**TOOL, "inputs": [port("f", "file", data="hydrowf/d", default="x")]}, "file port can't take a constant"),
-    ({**TOOL, "inputs": [port("n", "int", default="6")]}, "'6' is not a int"),
-    ({**TOOL, "inputs": [port("s", "enum", symbols=["a"], default="b")]}, "'b' is not one of"),
-    ({**TOOL, "inputs": [port("n", "int", pattern=r"\d+")]}, "only string ports have a `pattern`"),
-    ({**TOOL, "inputs": [port("s", pattern="(")]}, r"pattern '\(' is not one pydantic's regex engine takes"),
-    ({**TOOL, "inputs": [port("s", pattern="a(?=b)")]}, r"the only \(\? group is \(\?:"),  # lookahead
-    ({**TOOL, "inputs": [port("s", pattern="(?i)gage")]}, r"the only \(\? group is \(\?:"),  # inline flag
-    ({**TOOL, "inputs": [port("s", pattern="(?P<n>a)")]}, r"the only \(\? group is \(\?:"),  # named group
-    ({**TOOL, "inputs": [port("s", pattern="a)|(b")]}, "is not one pydantic's regex engine takes"),  # unbalanced
-    ({**TOOL, "inputs": [port("s", pattern=r"gage-\d+", default="cat-1")]}, r"default 'cat-1' does not match"),
-    ({**TOOL, "outputs": [port("o", "file", data="hydrowf/d", path="{run}.txt")]},
+    ({**TOOL, "inputs": [param("f", "file", data="hydrowf/d", default="x")]}, "file parameter can't take a constant"),
+    ({**TOOL, "inputs": [param("n", "int", default="6")]}, "'6' is not a int"),
+    ({**TOOL, "inputs": [param("s", "enum", symbols=["a"], default="b")]}, "'b' is not one of"),
+    ({**TOOL, "inputs": [param("n", "int", pattern=r"\d+")]}, "only string parameters have a `pattern`"),
+    ({**TOOL, "inputs": [param("s", pattern="(")]}, r"pattern '\(' is not one pydantic's regex engine takes"),
+    ({**TOOL, "inputs": [param("s", pattern="a(?=b)")]}, r"the only \(\? group is \(\?:"),  # lookahead
+    ({**TOOL, "inputs": [param("s", pattern="(?i)gage")]}, r"the only \(\? group is \(\?:"),  # inline flag
+    ({**TOOL, "inputs": [param("s", pattern="(?P<n>a)")]}, r"the only \(\? group is \(\?:"),  # named group
+    ({**TOOL, "inputs": [param("s", pattern="a)|(b")]}, "is not one pydantic's regex engine takes"),  # unbalanced
+    ({**TOOL, "inputs": [param("s", pattern=r"gage-\d+", default="cat-1")]}, r"default 'cat-1' does not match"),
+    ({**TOOL, "outputs": [param("o", "file", data="hydrowf/d", path="{run}.txt")]},
      r"\{run\} is only known when the run starts"),
     ({**TOOL, "files": {"{run}/marker": ""}}, r"files .*\{run\} is only known when the run starts"),
     ({**TOOL, "files": {"{nope}/marker": ""}}, r"files .*\{nope\} is not an input"),
 ])
 def test_invalid_tools_are_rejected(bad, message):
     with pytest.raises(ValidationError, match=message):
-        LEGOS.validate_python([bad])
+        ENTRIES.validate_python([bad])
 
 
 @pytest.mark.parametrize("good", [
-    {**TOOL, "inputs": [port("n", "int", optional=True, default=1)], "args": ["{n}"]},     # default: always set
-    {**TOOL, "inputs": [port("m", optional=True)], "args": [{"when": "m", "args": ["--m", "{m}"]}]},
+    {**TOOL, "inputs": [param("n", "int", optional=True, default=1)], "args": ["{n}"]},     # default: always set
+    {**TOOL, "inputs": [param("m", optional=True)], "args": [{"when": "m", "args": ["--m", "{m}"]}]},
     {**TOOL, "args": ["{workdir}/out", "{cpu}"]},                                           # no command: ENTRYPOINT
     {**TOOL, "args": ["--id", "{run}"], "env": {"RUN": "{run}"}},                           # {run}: args and env
 ])
 def test_valid_tools_pass(good):
-    LEGOS.validate_python([good])
+    ENTRIES.validate_python([good])
 
 
 def test_fill_formats_like_a_command_line():
@@ -107,5 +107,5 @@ def test_a_pattern_matches_whole_values_even_with_alternatives():
 
 
 def test_an_escaped_parenthesis_before_a_question_mark_is_a_literal():
-    [tool] = LEGOS.validate_python([{**TOOL, "inputs": [port("s", pattern=r"\(?x")]}])   # an optional "(", then x
+    [tool] = ENTRIES.validate_python([{**TOOL, "inputs": [param("s", pattern=r"\(?x")]}])   # an optional "(", then x
     assert value_problem("string", [], "(x", tool.inputs[0].pattern) is None

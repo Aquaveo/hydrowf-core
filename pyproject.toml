@@ -1,7 +1,7 @@
 [project]
 name = "hydrowf-core"
 version = "0.1.0"
-description = "hydrowf core library: lego models (tools, data, pipelines), importers, runtime adapters, data drivers"
+description = "hydrowf core library: entry models (tools, data, pipelines), importers, runtime adapters, data drivers"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"

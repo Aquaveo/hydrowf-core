@@ -4,30 +4,30 @@ import copy
 import json
 
 import pytest
-from test_argo import ENTRYPOINTS, INPUTS, LEGO_LIST, PIPELINES, template
+from test_argo import ENTRYPOINTS, INPUTS, ENTRY_LIST, PIPELINES, template
 from test_argo_runtime import SUCCEEDED, runtime
 
 from hydrowf_core.adapters.argo import BadInputs, memo_input, render, step_keys
 from hydrowf_core.adapters.argo_runtime import cached_of, cached_outputs_of, step_keys_of
-from hydrowf_core.models import LEGOS, Pipeline
-from hydrowf_core.models.lego import DataLego, DataSource, LegoRef, Link, PipelineInput, Port, ToolLego, Value
+from hydrowf_core.models import ENTRIES, Pipeline
+from hydrowf_core.models.entries import DataSource, DataInput, EntryRef, Link, PipelineInput, Parameter, Tool, Value
 
 PIPELINE = PIPELINES["hydrowf/ngiab-simulation"]            # preprocess -> run -> to-cng
 OWNER, JOB = "0b9c6f7e-1d2a-4c3b-9e8f-7a6b5c4d3e2f", "job-2"
 HYDROFABRIC = ("a" * 64, "region", "")        # what wrote the hydrofabric input: a step's key, output, path
 
 
-def memo_legos(*steps_tools):
-    """The fixture legos with the tools of `steps_tools` (ids) memoizable."""
-    return [lego.model_copy(update={"memoizable": True}) if isinstance(lego, ToolLego) and lego.id in steps_tools
-            else lego for lego in LEGO_LIST]
+def memo_entries(*steps_tools):
+    """The fixture entries with the tools of `steps_tools` (ids) memoizable."""
+    return [entry.model_copy(update={"memoizable": True}) if isinstance(entry, Tool) and entry.id in steps_tools
+            else entry for entry in ENTRY_LIST]
 
 
-ALL = memo_legos("hydrowf/ngiab-preprocess", "hydrowf/ngiab-run", "hydrowf/ngiab-to-cng")
+ALL = memo_entries("hydrowf/ngiab-preprocess", "hydrowf/ngiab-run", "hydrowf/ngiab-to-cng")
 
 
-def keyed(legos=ALL, inputs=INPUTS, input_key=lambda url: HYDROFABRIC):
-    return step_keys(PIPELINE, legos, inputs, input_key)
+def keyed(entries=ALL, inputs=INPUTS, input_key=lambda url: HYDROFABRIC):
+    return step_keys(PIPELINE, entries, inputs, input_key)
 
 
 # ---- the keys
@@ -59,29 +59,29 @@ def test_another_hydrofabric_changes_every_key(producer):
 
 
 def test_an_s3_input_naming_a_whole_output_counts_as_a_link_to_it():
-    port = Port(name="hydrofabric", type="file", data="hydrowf/hydrofabric-gpkg")
-    as_input = memo_input(port, PipelineInput(input="h"), {"h": "s3://b/k"}, {}, lambda url: ("c" * 64, "out", ""))
-    as_link = memo_input(port, Link(step="s", output="out"), {}, {"s": "c" * 64}, None)
+    param = Parameter(name="hydrofabric", type="file", data="hydrowf/hydrofabric-gpkg")
+    as_input = memo_input(param, PipelineInput(input="h"), {"h": "s3://b/k"}, {}, lambda url: ("c" * 64, "out", ""))
+    as_link = memo_input(param, Link(step="s", output="out"), {}, {"s": "c" * 64}, None)
     assert as_input == as_link == {"link": "c" * 64, "output": "out"}
 
 
-@pytest.mark.parametrize("port, src, entry", [
-    (Port(name="x", type="float"), Value(value=1), {"value": 1.0}),            # the tool hears 1 either way
-    (Port(name="x", type="float"), Value(value=1.0), {"value": 1.0}),
-    (Port(name="x", type="int"), Value(value=1), {"value": 1}),
-    (Port(name="x", type="boolean"), Value(value=True), {"value": True}),       # true, not 1
-    (Port(name="x", type="float", default=2), None, {"value": 2.0}),           # unconnected: its default
-    (Port(name="x", type="file", data="hydrowf/ngen-run"),
-     DataSource(data={"id": "hydrowf/a", "version": "1.0.0"}), {"data": "hydrowf/a@1.0.0"}),
-], ids=["int-on-float", "float", "int", "bool", "default", "data-lego"])
-def test_each_input_counts_as_the_tool_hears_it(port, src, entry):
-    assert memo_input(port, src, {}, {}, None) == entry
+@pytest.mark.parametrize("param, src, entry", [
+    (Parameter(name="x", type="float"), Value(value=1), {"value": 1.0}),            # the tool hears 1 either way
+    (Parameter(name="x", type="float"), Value(value=1.0), {"value": 1.0}),
+    (Parameter(name="x", type="int"), Value(value=1), {"value": 1}),
+    (Parameter(name="x", type="boolean"), Value(value=True), {"value": True}),       # true, not 1
+    (Parameter(name="x", type="float", default=2), None, {"value": 2.0}),           # unconnected: its default
+    (Parameter(name="x", type="file", data="hydrowf/ngen-run"),
+     DataInput(data={"id": "hydrowf/a", "version": "1.0.0"}), {"data": "hydrowf/a@1.0.0"}),
+], ids=["int-on-float", "float", "int", "bool", "default", "data-source"])
+def test_each_input_counts_as_the_tool_hears_it(param, src, entry):
+    assert memo_input(param, src, {}, {}, None) == entry
 
 
 def test_a_newer_datatype_version_changes_the_key_of_the_steps_that_write_it():
     cng = next(x for x in ALL if x.id == "hydrowf/ngen-cng" and x.version == "1.0.0")
     newer = ALL + [cng.model_copy(update={"version": "1.1.0"})]
-    before, after = keyed(), keyed(legos=newer)
+    before, after = keyed(), keyed(entries=newer)
     assert {step for step in before if before[step] != after[step]} == {"to-cng"}
 
 
@@ -91,12 +91,12 @@ def test_an_s3_input_without_a_key_leaves_its_step_and_everything_after_keyless(
 
 
 def test_a_step_that_isnt_memoizable_has_no_key_nor_do_the_steps_after_it():
-    legos = memo_legos("hydrowf/ngiab-preprocess", "hydrowf/ngiab-to-cng")   # run isn't
-    assert set(keyed(legos)) == {"preprocess"}
+    entries = memo_entries("hydrowf/ngiab-preprocess", "hydrowf/ngiab-to-cng")   # run isn't
+    assert set(keyed(entries)) == {"preprocess"}
 
 
 def test_a_tool_is_not_memoizable_unless_its_author_says_so():
-    assert keyed(LEGO_LIST) == {}
+    assert keyed(ENTRY_LIST) == {}
 
 
 @pytest.mark.parametrize("where", [{"args": ["--id", "{run}"]}, {"env": {"RUN": "{run}"}}], ids=["args", "env"])
@@ -104,34 +104,34 @@ def test_a_memoizable_tool_doesnt_take_the_run_name(where):
     tool = {"kind": "tool", "id": "hydrowf/t", "version": "1.0.0", "title": "t", "image": "t:1", "memoizable": True,
             **where}
     with pytest.raises(ValueError, match="doesn't take {run}"):
-        ToolLego.model_validate(tool)
-    ToolLego.model_validate({**tool, "memoizable": False})
+        Tool.model_validate(tool)
+    Tool.model_validate({**tool, "memoizable": False})
 
 
 # ---- rendering with hits
 
 
-def hit_lego(step, output, type_id, id="alice/reused", key=None, pipeline=PIPELINE):
+def hit_entry(step, output, type_id, id="alice/reused", key=None, pipeline=PIPELINE):
     """A kept output published earlier by a step of the same memo key, where render stored it (ngen-run keeps
     one .tgz per copy), its produced_by as hydrowf-ogc sets it."""
     folder = f"users/{OWNER}/runs/old-job/{step}/{output.replace('_', '-')}"
     location = f"{folder}/ngen-run.tgz" if type_id == "hydrowf/ngen-run" else f"{folder}/"
     produced = {"job": "old-job", "pipeline": {"id": pipeline.id, "version": pipeline.version}, "step": step,
                 "output": output, "key": key or KEYS[step]}
-    return DataLego(kind="data", id=id, version="1.0.0", title="reused", owner=OWNER, produced_by=produced,
-                    type={"id": type_id, "version": "1.0.0"}, location=location)
+    return DataSource(kind="data", id=id, version="1.0.0", title="reused", owner=OWNER, produced_by=produced,
+                      type={"id": type_id, "version": "1.0.0"}, location=location)
 
 
 KEYS = keyed()
 
 
-PREP = hit_lego("preprocess", "ngen_run", "hydrowf/ngen-run", "alice/prep")
-RUN = hit_lego("run", "ngen_run", "hydrowf/ngen-run", "alice/run")
-CNG = hit_lego("to-cng", "cng", "hydrowf/ngen-cng", "alice/cng")
+PREP = hit_entry("preprocess", "ngen_run", "hydrowf/ngen-run", "alice/prep")
+RUN = hit_entry("run", "ngen_run", "hydrowf/ngen-run", "alice/run")
+CNG = hit_entry("to-cng", "cng", "hydrowf/ngen-cng", "alice/cng")
 
 
-def ref(lego):
-    return LegoRef(id=lego.id, version=lego.version)
+def ref(entry):
+    return EntryRef(id=entry.id, version=entry.version)
 
 
 def rendered(hits, keep=(), extra=(PREP, RUN, CNG)):
@@ -144,7 +144,7 @@ def tasks(workflow):
     return {task["name"]: task for task in main.get("dag", {}).get("tasks", [])}
 
 
-def test_a_reused_step_isnt_run_and_its_readers_read_the_lego():
+def test_a_reused_step_isnt_run_and_its_readers_read_the_entry():
     workflow = rendered({"preprocess": {"ngen_run": ref(PREP)}})
     found = tasks(workflow)
     assert set(found) == {"run", "to-cng"} and "dependencies" not in found["run"]
@@ -157,7 +157,7 @@ def test_a_reused_step_isnt_run_and_its_readers_read_the_lego():
     assert json.loads(annotations["hydrowf/step-keys"]) == keyed()
 
 
-def test_a_reused_pipeline_output_is_recorded_as_its_lego():
+def test_a_reused_pipeline_output_is_recorded_as_its_entry():
     workflow = rendered({"preprocess": {"ngen_run": ref(PREP)}, "run": {"ngen_run": ref(RUN)}})
     annotations = workflow["metadata"]["annotations"]
     assert json.loads(annotations["hydrowf/outputs"]) == {"cng": "to-cng/cng"}
@@ -178,8 +178,8 @@ def test_keeping_a_reused_output_is_dropped_it_is_kept_already():
     assert json.loads(workflow["metadata"]["annotations"]["hydrowf/keep"]) == ["run/ngen_run"]
 
 
-OTHER_KEY = hit_lego("preprocess", "ngen_run", "hydrowf/ngen-run", "alice/elsewhere", key="d" * 64)
-WRONG_TYPE = hit_lego("preprocess", "ngen_run", "hydrowf/ngen-cng", "alice/wrong-type")
+OTHER_KEY = hit_entry("preprocess", "ngen_run", "hydrowf/ngen-run", "alice/elsewhere", key="d" * 64)
+WRONG_TYPE = hit_entry("preprocess", "ngen_run", "hydrowf/ngen-cng", "alice/wrong-type")
 
 
 @pytest.mark.parametrize("hits, message", [
@@ -187,7 +187,7 @@ WRONG_TYPE = hit_lego("preprocess", "ngen_run", "hydrowf/ngen-cng", "alice/wrong
     ({"run": {}}, "output run comes from run.ngen_run, reused without it"),
     ({"preprocess": {}}, "step run reads preprocess.ngen_run, which was reused without it"),
     ({"preprocess": {"nope": ref(PREP)}}, "preprocess.nope isn't a file or directory output"),
-    ({"preprocess": {"ngen_run": LegoRef(id="alice/absent", version="1.0.0")}}, "isn't a data lego given"),
+    ({"preprocess": {"ngen_run": EntryRef(id="alice/absent", version="1.0.0")}}, "isn't a data source given"),
     ({"preprocess": {"ngen_run": ref(OTHER_KEY)}}, "wasn't written by a step of this memo key"),
     ({"preprocess": {"ngen_run": ref(WRONG_TYPE)}}, "is hydrowf/ngen-cng, not what the step writes"),
     ({"preprocess": {"ngen_run": ref(RUN)}}, "wasn't written by a step of this memo key"),   # run's, not prep's
@@ -231,30 +231,30 @@ def writer_run():
     memoizable, and its out and log published earlier by a step of the same key."""
     from test_linked_reads import raw
     found = raw()
-    for lego in found:
-        if lego.get("id") == "hydrowf/writer":
-            lego["memoizable"] = True
-    found = LEGOS.validate_python(found)
+    for entry in found:
+        if entry.get("id") == "hydrowf/writer":
+            entry["memoizable"] = True
+    found = ENTRIES.validate_python(found)
     pipeline = next(x for x in found if isinstance(x, Pipeline))
     keys = step_keys(pipeline, found, {})
-    out = hit_lego("make", "out", "hydrowf/series", "alice/out", key=keys["make"], pipeline=pipeline)
-    log = hit_lego("make", "log", "hydrowf/other", "alice/log", key=keys["make"], pipeline=pipeline)
+    out = hit_entry("make", "out", "hydrowf/series", "alice/out", key=keys["make"], pipeline=pipeline)
+    log = hit_entry("make", "log", "hydrowf/other", "alice/log", key=keys["make"], pipeline=pipeline)
     return pipeline, found + [out, log], keys, {"make": {"out": ref(out), "log": ref(log)}}, out
 
 
-def test_a_dataset_port_reads_a_reused_output_in_place():
+def test_a_dataset_param_reads_a_reused_output_in_place():
     from test_linked_reads import READER
-    pipeline, legos, keys, hits, out = writer_run()
-    workflow = render(pipeline, legos, {}, name=JOB, owner=OWNER, reader=READER, memo_keys=keys, hits=hits)
+    pipeline, entries, keys, hits, out = writer_run()
+    workflow = render(pipeline, entries, {}, name=JOB, owner=OWNER, reader=READER, memo_keys=keys, hits=hits)
     assert set(tasks(workflow)) == {"eval"}
     assert json.loads(workflow["metadata"]["annotations"]["hydrowf/reads"]) == {"eval": [out.location]}
 
 
 def test_keeping_an_output_its_reused_step_didnt_reuse_is_refused():
     from test_linked_reads import READER
-    pipeline, legos, keys, hits, _ = writer_run()
+    pipeline, entries, keys, hits, _ = writer_run()
     with pytest.raises(ValueError, match="keep make/single: its step is reused, and this output with it isn't"):
-        render(pipeline, legos, {}, name=JOB, owner=OWNER, reader=READER, memo_keys=keys, hits=hits,
+        render(pipeline, entries, {}, name=JOB, owner=OWNER, reader=READER, memo_keys=keys, hits=hits,
                keep=["make/single"])
 
 
@@ -292,7 +292,7 @@ def test_a_run_reports_its_keys_and_what_it_reused():
     (step_keys_of, "hydrowf/step-keys", ["x"]),
     (cached_of, "hydrowf/cached", {"run": "alice/x@1.0.0"}),                 # not <step>/<output>
     (cached_outputs_of, "hydrowf/cached-outputs", {"run": "alice/x"}),       # not id@version
-], ids=["bad-key", "not-a-map", "bad-ref", "bad-lego"])
+], ids=["bad-key", "not-a-map", "bad-ref", "bad-entry"])
 def test_an_annotation_of_another_shape_reads_as_nothing(parse, name, value):
     assert parse({name: json.dumps(value)}) == {} and parse({name: "{not json"}) == {}
 

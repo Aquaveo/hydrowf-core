@@ -4,7 +4,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from hydrowf_core.models import LEGOS, DataLego, DatatypeLego, ToolLego
+from hydrowf_core.models import ENTRIES, DataSource, DataType, Tool
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -21,14 +21,14 @@ def table(columns, partition=(), sort=()):
                         "tables": {"t": {"columns": columns, "partition": list(partition), "sort": list(sort)}}}}
 
 
-def test_fixture_legos_validate():
-    legos = LEGOS.validate_python(yaml.safe_load((FIXTURES / "legos.yaml").read_text()))
-    assert [x.id for x in legos if isinstance(x, DataLego)] == ["hydrowf/nwm-retrospective-3.0-forcing",
-                                                                "hydrowf/hydrofabric-v2.2"]
-    assert len([x for x in legos if isinstance(x, DatatypeLego)]) == 8
-    assert [x.id for x in legos if isinstance(x, ToolLego)] == [
+def test_fixture_entries_validate():
+    entries = ENTRIES.validate_python(yaml.safe_load((FIXTURES / "entries.yaml").read_text()))
+    assert [x.id for x in entries if isinstance(x, DataSource)] == ["hydrowf/nwm-retrospective-3.0-forcing",
+                                                                    "hydrowf/hydrofabric-v2.2"]
+    assert len([x for x in entries if isinstance(x, DataType)]) == 8
+    assert [x.id for x in entries if isinstance(x, Tool)] == [
         "hydrowf/hydrofabric-subset", "hydrowf/ngiab-preprocess", "hydrowf/ngiab-run", "hydrowf/ngiab-to-cng"]
-    assert not isinstance(legos[-1], (DataLego, DatatypeLego, ToolLego))   # the pipeline
+    assert not isinstance(entries[-1], (DataSource, DataType, Tool))   # the pipeline
 
 
 @pytest.mark.parametrize("bad, message", [
@@ -39,9 +39,9 @@ def test_fixture_legos_validate():
     ({**DATATYPE, "storage": {"driver": "external", "format": "zarr", "url": "https://example.org/x"}}, "Extra inputs"),
     ({**DATA, "url": "file:///etc/passwd"}, "pattern"),
 ])
-def test_invalid_legos_are_rejected(bad, message):
+def test_invalid_entries_are_rejected(bad, message):
     with pytest.raises(ValidationError, match=message):
-        LEGOS.validate_python([bad])
+        ENTRIES.validate_python([bad])
 
 
 TS = [{"name": "location_id", "type": "string"}, {"name": "value_time", "type": "timestamp"},
@@ -68,7 +68,7 @@ def part(transform, column, width=None):
 ])
 def test_bad_table_layouts_are_rejected(bad, message):
     with pytest.raises(ValidationError, match=message):
-        LEGOS.validate_python([bad])
+        ENTRIES.validate_python([bad])
 
 
 @pytest.mark.parametrize("good", [
@@ -79,7 +79,7 @@ def test_bad_table_layouts_are_rejected(bad, message):
      "storage": {"driver": "iceberg", "tables": {"t": {"columns": {"ref": "teehr.x@1"}, "sort": ["anything"]}}}},
 ])
 def test_good_table_layouts_pass(good):
-    LEGOS.validate_python([good])
+    ENTRIES.validate_python([good])
 
 
 # ---- bounded fields, and external URLs that can't point inside the cluster
@@ -97,7 +97,7 @@ def external(url):
 ], ids=["version", "title", "description", "url"])
 def test_text_fields_are_bounded(bad, message):
     with pytest.raises(ValidationError, match=message):
-        LEGOS.validate_python([bad])
+        ENTRIES.validate_python([bad])
 
 
 @pytest.mark.parametrize("url", [
@@ -110,7 +110,7 @@ def test_text_fields_are_bounded(bad, message):
 ])
 def test_external_urls_must_name_a_public_host(url):
     with pytest.raises(ValidationError, match="public|host"):
-        LEGOS.validate_python([external(url)])
+        ENTRIES.validate_python([external(url)])
 
 
 @pytest.mark.parametrize("url", [
@@ -118,11 +118,11 @@ def test_external_urls_must_name_a_public_host(url):
     "https://8.8.8.8/x",
 ])
 def test_public_external_urls_pass(url):
-    assert LEGOS.validate_python([external(url)])[0].url == url
+    assert ENTRIES.validate_python([external(url)])[0].url == url
 
 
 def test_the_limits_are_in_the_json_schema():
     """Forms and agent tools read the schema: they can refuse too-long values before sending them."""
-    schema = DataLego.model_json_schema()
+    schema = DataSource.model_json_schema()
     assert schema["properties"]["title"]["maxLength"] == 200
     assert schema["properties"]["version"]["maxLength"] == 32

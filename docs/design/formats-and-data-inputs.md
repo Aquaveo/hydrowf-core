@@ -1,6 +1,6 @@
-# Step 3: tool-declared formats, data legos as inputs, reading in place
+# Step 3: tool-declared formats, data sources as inputs, reading in place
 
-Superseded in part (2026-11-30) by [user-data.md](user-data.md): data legos are now datatypes (the shape) and
+Superseded in part (2026-11-30) by [user-data.md](user-data.md): the former data legos are now datatypes (the shape) and
 data (one copy), `data_kind` and the `managed/` prefix are gone, and hosted data lives under `platform/` and
 `users/<sub>/`.
 
@@ -11,16 +11,16 @@ in place) is a draft for review (2026-11-20). Part of the data MVP:
 |---|---|---|
 | 1 | Outputs stored as files | merged (core #15, ogc #23) |
 | 2 | STAC Items from each output's manifest | merged (ogc #24, tools #10) |
-| **3** | **Tool-declared output formats; data legos as inputs; NGIAB round trip; reading in place** | **this document** |
+| **3** | **Tool-declared output formats; data sources as inputs; NGIAB round trip; reading in place** | **this document** |
 | 4 | TEEHR evaluation (`teehr-timeseries`, `teehr-evaluate`) | after 3, builds on its formats (hydrowf-tools `docs/design/teehr-evaluation.md`) |
 
 ## 1. Goals
 
-1. **A tool says which formats it can write, and the pipeline picks one.** A format is a data lego
-   (`ngen-cng`, `teehr-timeseries`). One tool may write several; there is no converter lego type and no
+1. **A tool says which formats it can write, and the pipeline picks one.** A format is a datatype
+   (`ngen-cng`, `teehr-timeseries`). One tool may write several; there is no converter entry type and no
    step the platform inserts on its own. Where a tool can't write a format (an upstream image such as
    `awiciroh/ciroh-ngen-image`), the pipeline author wires an ordinary tool that does.
-2. **Data legos can be inputs.** Today `render()` refuses them: a `DataSource` or a `dataset` input is
+2. **Data sources can be inputs.** Today `render()` refuses them: a `DataInput` or a `dataset` input is
    `UnsupportedForArgo("... need a data driver")` (adapters/argo.py `pipeline_values`, `task_inputs`) and
    `process_description` refuses dataset inputs (adapters/ogc.py). Step 3 adds the drivers for
    `external` and `stac` data.
@@ -31,17 +31,17 @@ in place) is a draft for review (2026-11-20). Part of the data MVP:
    downloading whole files.
 
 Non-goals: per-user uploads (later, as STAC files); the Iceberg driver's reads and writes; private
-pipelines and data in /ogc; a multi-choice port type (step 4 uses a string with a pattern); a STAC catalog.
+pipelines and data in /ogc; a multi-choice parameter type (step 4 uses a string with a pattern); a STAC catalog.
 
 The domain-agnostic test still holds: none of this names ngen. A new model with its own tools and data
-legos uses every mechanism here with registry entries only.
+entries uses every mechanism here with registry entries only.
 
 ## 2. Part A: tool-declared output formats
 
-### 2.1 Model (models/lego.py)
+### 2.1 Model (models/entries.py)
 
-An output port lists the formats it can write. `data` stays as the one-format shorthand, so every
-existing lego is unchanged.
+An output parameter lists the formats it can write. `data` stays as the one-format shorthand, so every
+existing entry is unchanged.
 
 ```yaml
 - kind: tool
@@ -55,70 +55,70 @@ existing lego is unchanged.
       path: out
 ```
 
-- `Port.formats: list[LegoId]`: output ports of type file or directory only; at least 2 entries, no
-  repeats; set **instead of** `data` (a port has one or the other). `Port.choices` returns `formats`, or
+- `Parameter.formats: list[EntryId]`: output parameters of type file or directory only; at least 2 entries, no
+  repeats; set **instead of** `data` (a parameter has one or the other). `Parameter.choices` returns `formats`, or
   `[data]`.
-- Each multi-format output `<name>` gives the tool a placeholder `{<name>_format}`: the chosen data lego
+- Each multi-format output `<name>` gives the tool a placeholder `{<name>_format}`: the chosen data source
   id. `check_tool` reserves the name (an input can't be called `out_format` when output `out` has
   formats) and accepts the placeholder in `args` and `env`, not in paths (like `{run}`: a path is
   fixed before the choice is made). A tool with formats must use its placeholder, or it could not
   know what to write.
-- `Step.formats: dict[str, LegoId]`: output name -> the chosen format. Optional: an output not listed
+- `Step.formats: dict[str, EntryId]`: output name -> the chosen format. Optional: an output not listed
   writes its first format.
 
 ### 2.2 Checks (registry/validate.py)
 
-- Every id in `formats` is a registered data lego (as `data` is today).
+- Every id in `formats` is a registered data source (as `data` is today).
 - `Step.formats` names an output of the step's tool that has `formats`, and a format in its list.
 - **Wiring uses the chosen format.** `source_problem` compares `(upstream.type, effective data)` with
-  the port, where effective data = `step.formats.get(output)` or the port's first choice. The rule
-  stays exact equality: a link from a step that writes `ngen-cng` can't feed a port that wants
+  the parameter, where effective data = `step.formats.get(output)` or the parameter's first choice. The rule
+  stays exact equality: a link from a step that writes `ngen-cng` can't feed a parameter that wants
   `teehr-timeseries`.
-- `chosen_format(step, port)` (models) is the one rule for "the step's choice, else the first format":
-  wiring, render and the OGC description all use it. `output_formats(pipeline, legos)` (adapters/argo.py)
-  gives each pipeline output's data lego as `id@version`, and is what the annotation (2.3) records.
+- `chosen_format(step, param)` (models) is the one rule for "the step's choice, else the first format":
+  wiring, render and the OGC description all use it. `output_formats(pipeline, entries)` (adapters/argo.py)
+  gives each pipeline output's data source as `id@version`, and is what the annotation (2.3) records.
 - A tool must pass `{<name>_format}` in plain args or env: inside an ArgGroup alone it could be left out,
   and the tool would never hear the choice.
 
 ### 2.3 Rendering (adapters/argo.py)
 
 - `container_template`: `values["<name>_format"]` = the chosen id, so `argv` fills it.
-- `output_artifact` takes the chosen data lego (its `data` argument), not `port.data`: a format's
-  `archive` (`none`/`tgz`) is the chosen data lego's. `latest_data` gives the one version render uses for
-  both the archive and the annotation. The newest version of a data lego decides, whatever its driver: if it isn't
+- `output_artifact` takes the chosen data source (its `data` argument), not `param.data`: a format's
+  `archive` (`none`/`tgz`) is the chosen data source's. `latest_data` gives the one version render uses for
+  both the archive and the annotation. The newest version of a data source decides, whatever its driver: if it isn't
   STAC, the output is stored as files (before, the newest STAC version decided the archive).
 - The workflow records each output's format in a new annotation, `hydrowf/formats`
-  (`{"cng": "ngen-cng@1.0.0"}`: id **and** the data lego version current at render time). This also
+  (`{"cng": "ngen-cng@1.0.0"}`: id **and** the data source version current at render time). This also
   closes step 2's known gap: hydrowf-ogc reads the Item's `item_from` from the version the job ran with
   instead of the latest one.
 
 ### 2.4 hydrowf-ogc
 
 - `manager.output_data` reads `hydrowf/formats` (falling back to today's lookup for older runs). Until
-  then it reads `port.data`, so a multi-format output gets no STAC Item: don't publish multi-format tools
+  then it reads `param.data`, so a multi-format output gets no STAC Item: don't publish multi-format tools
   to a live registry before hydrowf-ogc PR 3.
 - (Process descriptions already show each output's chosen format: core's `process_description`.)
 
-## 3. Part B: data legos as inputs
+## 3. Part B: data sources as inputs
 
 What can feed a step input today, and what step 3 adds:
 
-| Source | Port type | Today | Step 3 |
+| Source | Parameter type | Today | Step 3 |
 |---|---|---|---|
 | Value, pipeline scalar input | scalars | yes | unchanged |
-| Pipeline file/directory input (an `s3://` URL) | file, directory | yes: an earlier job's output or a key under `shared_inputs` | **the URL's data must match the port's** (3.3) |
+| Pipeline file/directory input (an `s3://` URL) | file, directory | yes: an earlier job's output or a key under `shared_inputs` | **the URL's data must match the parameter's** (3.3) |
 | Link to another step's output | file, directory | yes | uses the chosen format (2.2) |
-| `DataSource` of an **external** data lego | dataset | refused | **the tool gets the URL** (3.1) |
-| `DataSource` of a **managed STAC** data lego | file, directory, dataset | refused | **staged from its location**, or read in place (3.2, D.4) |
-| `DataSource` of an Iceberg data lego | dataset | refused | `check()` accepts the wiring; `render()` refuses (no Argo driver yet) |
+| `DataInput` of an **external** data source | dataset | refused | **the tool gets the URL** (3.1) |
+| `DataInput` of a **managed STAC** data source | file, directory, dataset | refused | **staged from its location**, or read in place (3.2, D.4) |
+| `DataInput` of an Iceberg data source | dataset | refused | `check()` accepts the wiring; `render()` refuses (no Argo driver yet) |
 
 ### 3.1 External driver
 
 `ExternalStorage` already holds a public `s3://` or `https://` URL (anonymous only; `public_host` refuses
-private, loopback and link-local hosts). For a `dataset` port fed by an external data lego:
+private, loopback and link-local hosts). For a `dataset` parameter fed by an external data source:
 
-- render passes the data lego's `url` as the input's value (`{name}` in args/env). Nothing is copied:
-  the tool reads it in place, as the Port docstring says datasets are.
+- render passes the data source's `url` as the input's value (`{name}` in args/env). Nothing is copied:
+  the tool reads it in place, as the Parameter docstring says datasets are.
 - `check()` and render refuse external data to a tool without `network: true` (it reads from the
   internet). Nothing stops a `network: false` tool from reaching the network at run time until the new
   cluster's egress policy exists.
@@ -129,18 +129,18 @@ private, loopback and link-local hosts). For a `dataset` port fed by an external
 
 ### 3.2 STAC driver for managed data
 
-A managed STAC data lego is data the platform keeps (today the conus hydrofabric gpkg sits under the
-`hydrofabric/` shared prefix and is typed only by the port it is passed to). Step 3 gives it a place:
+A managed STAC data source is data the platform keeps (today the conus hydrofabric gpkg sits under the
+`hydrofabric/` shared prefix and is typed only by the parameter it is passed to). Step 3 gives it a place:
 
 - `StacStorage.location: str | None`: for `data_kind: managed`, the key it lives at in the artifact
   bucket (a file key or a prefix ending in `/`), e.g. `managed/hydrofabric-gpkg/2.2.0/conus_nextgen.gpkg`.
   Required for managed STAC data, refused for output data (an output's key is per run). It must be a plain
   key **under `managed/`** (A-Z a-z 0-9 . _ / -, no empty, `.` or `..` part): job outputs live under
   `<workflow name>/`, so a managed location can never point into a job's outputs.
-- A `DataSource` of such a lego feeds a file or directory port by **staging** (an Argo artifact from that
+- A `DataInput` of such an entry feeds a file or directory parameter by **staging** (an Argo artifact from that
   key, as a pipeline file input is today). The key's form says which: ending in `/` is a directory, else a
   file; `check()` refuses a mismatch.
-- **A dataset port** reads it in place with read keys the step gets from the vendor (D.4); without
+- **A dataset parameter** reads it in place with read keys the step gets from the vendor (D.4); without
   render's `reader` that is refused.
 - render refuses a workflow named `managed`: its outputs (`<workflow name>/...`) would land under
   `managed/`. hydrowf-ogc's job ids are UUIDs, but render is a public API.
@@ -154,7 +154,7 @@ A managed STAC data lego is data the platform keeps (today the conus hydrofabric
 A caller may pass an earlier job's output as a file or directory input (hydrowf-ogc `check_inputs`
 already limits it to the caller's own jobs and shared prefixes). Today nothing checks **what** it is: an
 `ngen-cng` folder passed where `ngen-run` is wanted fails inside the tool. With `hydrowf/formats` (2.3),
-hydrowf-ogc knows each output's data lego and refuses a mismatch with a 400 before anything runs. Keys
+hydrowf-ogc knows each output's data source and refuses a mismatch with a 400 before anything runs. Keys
 under `shared_inputs` aren't typed and stay unchecked.
 
 ## 4. Part C: the NGIAB round trip
@@ -180,29 +180,29 @@ ngen a different hydrofabric.
 - `ngen-cng` gets a new version (2.0.0) whose description says it is rerunnable.
 
 `teehr-timeseries` as a second format of ngiab-to-cng is step 4; this step only needs the formats
-mechanism to exist (it is tested with fixture legos).
+mechanism to exist (it is tested with fixture entries).
 
 ## 5. Compatibility
 
-- Legos with `data` on every port validate and render exactly as before: the golden Argo files
+- Entries with `data` on every parameter validate and render exactly as before: the golden Argo files
   (tests/fixtures/argo) must not change except for the new `hydrowf/formats` annotation.
   One edge case changes: a data id whose newest version isn't STAC (none in today's registry) is stored
   as files rather than by an older STAC version's `archive`.
 - Runs without `hydrowf/formats` (older ones) keep working in hydrowf-ogc through today's lookup.
-- The registry service stores legos as JSON, so the new fields need no migration; its validation comes
+- The registry service stores entries as JSON, so the new fields need no migration; its validation comes
   from core (pin bump).
 - **Deploy order:** the models forbid unknown fields, so a service pinned to an older core can't load a
-  lego that uses `formats`. Bump the core pin in hydrowf-ogc and hydrowf-registry before any such lego is
+  entry that uses `formats`. Bump the core pin in hydrowf-ogc and hydrowf-registry before any such entry is
   published.
-- **Stricter data legos (PR 2):** managed STAC data now needs a `location`, and an external URL may not hold
-  `{ } $`, whitespace or control characters, nor name an internal https host. A lego that validated before
+- **Stricter data sources (PR 2):** managed STAC data now needs a `location`, and an external URL may not hold
+  `{ } $`, whitespace or control characters, nor name an internal https host. An entry that validated before
   and breaks one of these is left out of hydrowf-ogc's registry snapshot (logged). None in today's
   registries does.
 
 ## 6. Security notes
 
-- Formats are chosen in the pipeline lego, not per request: a caller can't change what a tool writes.
-- External URLs only come from registered data legos (`public_host`, anonymous). The tool must declare
+- Formats are chosen in the pipeline, not per request: a caller can't change what a tool writes.
+- External URLs only come from registered data sources (`public_host`, anonymous). The tool must declare
   `network: true` (checked in `check()` and again in render). For `https://` URLs, `public_host` also
   refuses one-label names and cluster/LAN suffixes (`.local`, `.internal`, `.cluster.local`, `.svc`,
   `.lan`, `.home.arpa`); for `s3://` the "host" is a bucket name and isn't checked. A public name can
@@ -223,7 +223,7 @@ Parquet row group, a few Zarr chunks) with HTTP range requests, instead of downl
 |---|---|---|
 | A client reading a job's COG or Parquet | the STAC Item's presigned `href` (range requests work on it) | yes |
 | A client reading a job's Zarr | only an `s3://` address: a store is many objects, no one URL to sign | **no** (no credentials) |
-| A tool reading external data | `dataset` port, the public URL (Part B) | yes |
+| A tool reading external data | `dataset` parameter, the public URL (Part B) | yes |
 | A tool reading managed data or a job's CNG output | Argo stages (copies) it onto the pod's disk (Part B) | **no** |
 | ngen reading its run folder | local files | no, and it must be: ngen reads local paths |
 
@@ -261,13 +261,13 @@ own policy: `GetObject`/`ListBucket` on the bucket, nothing else), so a session 
 
 ### D.4 For tools (decided 2026-11-20)
 
-A tool reads managed data or one of the caller's job outputs from a `dataset` port, in place, instead of
+A tool reads managed data or one of the caller's job outputs from a `dataset` parameter, in place, instead of
 having it staged (TEEHR reading `timeseries/*.parquet`). Links between steps of one run stayed staged
-here; D.7 (2026-11-21) lets a later step's dataset port read an earlier step's output in place.
+here; D.7 (2026-11-21) lets a later step's dataset parameter read an earlier step's output in place.
 
-- **What a dataset port takes:** a managed STAC data lego (`{data: …}`, its `location`), or a pipeline
+- **What a dataset parameter takes:** a managed STAC data source (`{data: …}`, its `location`), or a pipeline
   input of type `dataset` given as `s3://<bucket>/<key>`: in our bucket, a plain key with no empty, `.` or
-  `..` part (render refuses anything else, and a dataset port fed by any other input or by a constant).
+  `..` part (render refuses anything else, and a dataset parameter fed by any other input or by a constant).
   hydrowf-ogc checks it is the caller's own job output, and its recorded type, as for files: **a blocking
   part of PR 7b**, since render passes no `reader` before that. The tool gets `s3://<bucket>/<key>`.
 - **Never keys in the workflow spec.** Argo keeps specs in the cluster and in its archive, and keys minted
@@ -287,7 +287,7 @@ here; D.7 (2026-11-21) lets a later step's dataset port read an earlier step's o
     credential_chain)` and its `s3_endpoint`/`s3_url_style` settings from these values; readers built on
     Rust `object_store` (polars, deltalake) don't read the credentials file and aren't supported yet.
     Not verified on a cluster yet for DuckDB and GDAL.
-  - Such a step can't also read another `s3://` bucket (an external data lego): its endpoint and keys are
+  - Such a step can't also read another `s3://` bucket (an external data source): its endpoint and keys are
     ours, so render refuses the mix.
 - **The vendor** is an internal port of hydrowf-ogc (not on the ingress). Its rules (PR 7b):
   1. TokenReview with **`audiences: [hydrowf-vendor]`**: only the init container's token passes, not the
@@ -308,13 +308,13 @@ here; D.7 (2026-11-21) lets a later step's dataset port read an earlier step's o
   Argo's artifact repository uses a key in a Secret, which Argo hands only to its own containers. The
   vendor's own account may only create TokenReviews and get pods. The token and keys cross the pod
   network in plain HTTP: a NetworkPolicy keeps the vendor's port to the workflows' namespace.
-- `check()` allows managed data on dataset ports; render refuses them without a `reader`.
+- `check()` allows managed data on dataset parameters; render refuses them without a `reader`.
 
 ### D.5 Security notes
 
 - Keys are read-only, prefix-scoped and short-lived; the session policy can only narrow the parent's.
 - Prefixes come from what the platform recorded or checked: Argo's output keys (inside the job's own
-  keys), managed data legos' `location`, and caller dataset inputs only after hydrowf-ogc checked them as
+  keys), managed data sources' `location`, and caller dataset inputs only after hydrowf-ogc checked them as
   the caller's own job outputs (D.4); never a key the caller names unchecked.
 - Keys never go into workflow specs, annotations, logs or URLs; the response is `no-store`.
 - `ListBucket` is limited by an `s3:prefix` condition, so a session can't list other jobs' keys.
@@ -328,12 +328,12 @@ here; D.7 (2026-11-21) lets a later step's dataset port read an earlier step's o
 
 ### D.7 A step's output read in place by a later step (2026-11-21)
 
-Step 4's end-to-end pipeline (`ngiab-evaluation`, hydrowf-tools docs/design/teehr-evaluation.md) feeds `teehr-evaluate`'s dataset port
+Step 4's end-to-end pipeline (`ngiab-evaluation`, hydrowf-tools docs/design/teehr-evaluation.md) feeds `teehr-evaluate`'s dataset parameter
 from the step before it. Until now a link was always staged (`from: {{tasks...}}`) and wiring wanted the same
-port type on both ends.
+parameter type on both ends.
 
-- **Wiring:** a step's file or directory output may feed a later step's **dataset** port of the same data
-  lego, when that lego's newest version stores outputs as files (`archive: none`): a dataset port reads
+- **Wiring:** a step's file or directory output may feed a later step's **dataset** parameter of the same
+  datatype, when that datatype's newest version stores outputs as files (`archive: none`): a dataset parameter reads
   files in place, not one `.tgz`.
 - **Render:** the output's key is `<run>/<step>/<output>/` (`<output>` as for every output key: `k8s_name`,
   so `my_out` is `my-out`; a file's ends in its file name, which must be a plain key), not
@@ -356,13 +356,13 @@ port type on both ends.
 
 | PR | Repo | Contents | Depends on |
 |---|---|---|---|
-| 1 | hydrowf-core | `Port.formats`, `Step.formats`, `{<output>_format}`, checks, render, `hydrowf/formats`, `output_formats` | |
-| 2 | hydrowf-core | external and managed-STAC drivers (`DataSource`, external on dataset ports, managed staged, `StacStorage.location`); caller dataset inputs stay refused | 1 |
-| 3 | hydrowf-ogc | pin core; results read `hydrowf/formats`; inputs checked against their data (3.3); registry legos updated | 1, 2 |
+| 1 | hydrowf-core | `Parameter.formats`, `Step.formats`, `{<output>_format}`, checks, render, `hydrowf/formats`, `output_formats` | |
+| 2 | hydrowf-core | external and managed-STAC drivers (`DataInput`, external on dataset parameters, managed staged, `StacStorage.location`); caller dataset inputs stay refused | 1 |
+| 3 | hydrowf-ogc | pin core; results read `hydrowf/formats`; inputs checked against their data (3.3); registry entries updated | 1, 2 |
 | 4 | hydrowf-tools | ngiab-to-cng 0.3.0 (run inputs as is), cng-to-ngen 0.1.0, round-trip test | |
 | 5 | hydrowf-ogc | pin the two new images; `ngen-cng@2.0.0`; a pipeline that reruns from CNG | 3, 4 |
 | 6 | hydrowf-deploy, hydrowf-ogc | D.3: a read-only S3 user; `/ogc/jobs/{id}/credentials`; Items say how to open Zarr | |
-| 7a | hydrowf-core | D.4: dataset ports read in place; `Reader` (init container, token, env); `hydrowf/reads` | 6 |
+| 7a | hydrowf-core | D.4: dataset parameters read in place; `Reader` (init container, token, env); `hydrowf/reads` | 6 |
 | 7b | hydrowf-ogc | D.4: the vendor (internal port: TokenReview, pod, workflow, keys); `reader` for render | 7a |
 | 7c | hydrowf-deploy | D.4: RBAC for the vendor; reaching it from pods on kind | 7b |
 
@@ -370,7 +370,7 @@ Each PR: tests first, gates, an independent review (the core PRs change a public
 
 ## 9. Decisions (2026-11-20)
 
-1. **Dataset URLs come from registered data legos only.** A caller can't pass their own URL in step 3;
+1. **Dataset URLs come from registered data sources only.** A caller can't pass their own URL in step 3;
    users bring their own data with uploads (later), into our bucket under checks we control.
 2. **The format is chosen per pipeline**, in `Step.formats`, so a process's outputs are known when it is
    published and wiring is checked before any run. A per-run choice can be added later (a `Step.formats`

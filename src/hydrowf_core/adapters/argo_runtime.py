@@ -1,7 +1,7 @@
 """Submit Argo Workflows and read their status and outputs (needs the `argo` extra: Hera's API client).
 
     runtime = ArgoRuntime("https://argo-server:2746", bucket="my-bucket")
-    name = runtime.submit(render(pipeline, legos, inputs))
+    name = runtime.submit(render(pipeline, entries, inputs))
     runtime.status(name)      # RunStatus(phase="Running", steps={"preprocess": "Running"}, ...)
     runtime.outputs(name)     # {"run": "s3://my-bucket/<name>/<pod>/ngen-run.tgz"} once the step succeeded
     runtime.step_outputs(name)   # {"run/ngen_run": "s3://..."}: every step's outputs, intermediate ones too
@@ -25,7 +25,7 @@ from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
 from hydrowf_core.adapters.argo import check_labels
-from hydrowf_core.models.lego import LEGO_ID, MEMO_KEY, k8s_name, name_of, namespace_of, plain_key_parts
+from hydrowf_core.models.entries import ENTRY_ID, MEMO_KEY, k8s_name, name_of, namespace_of, plain_key_parts
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -58,9 +58,9 @@ class RunStatus:
     reads: dict[str, list[str]] = field(default_factory=dict)
     # step -> its memo key (render()'s hydrowf/step-keys): what a kept output published from it is keyed by
     step_keys: dict[str, str] = field(default_factory=dict)
-    # "<step>/<output>" -> the data lego reused for it, id@version (hydrowf/cached): steps not run
+    # "<step>/<output>" -> the data source reused for it, id@version (hydrowf/cached): steps not run
     cached: dict[str, str] = field(default_factory=dict)
-    # pipeline output -> the data lego reused for it, id@version (hydrowf/cached-outputs)
+    # pipeline output -> the data source reused for it, id@version (hydrowf/cached-outputs)
     cached_outputs: dict[str, str] = field(default_factory=dict)
     # steps not run because only reused steps read from them (hydrowf/skipped)
     skipped: list[str] = field(default_factory=list)
@@ -104,8 +104,8 @@ class ArgoRuntime:
     def list(self, pipeline: str | None = None, labels: Mapping[str, str] | None = None) -> list[RunStatus]:
         """The runs render() made (they carry the hydrowf/pipeline label), newest first; only
         `pipeline`'s runs (an id, <ns>/<name>) when it is given, and only those carrying every one of `labels`."""
-        if pipeline:                    # a lego id: a bare name (pre-namespace) would match nothing, silently
-            pipeline = LEGO_ID.validate_python(pipeline)
+        if pipeline:                    # an entry id: a bare name (pre-namespace) would match nothing, silently
+            pipeline = ENTRY_ID.validate_python(pipeline)
             namespace, name = namespace_of(pipeline), name_of(pipeline)
             check_labels({"hydrowf/namespace": namespace, "hydrowf/pipeline": name})
             selector = [f"hydrowf/namespace={namespace}", f"hydrowf/pipeline={name}"]

@@ -5,22 +5,22 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hydrowf_core.adapters.ogc import S3_URI, port_schema, process_description
-from hydrowf_core.models import LEGOS, Pipeline
-from hydrowf_core.models.lego import Port
+from hydrowf_core.adapters.ogc import S3_URI, param_schema, process_description
+from hydrowf_core.models import ENTRIES, Pipeline
+from hydrowf_core.models.entries import Parameter
 
 FIXTURES = Path(__file__).parent / "fixtures"
-LEGO_LIST = LEGOS.validate_python(yaml.safe_load((FIXTURES / "legos.yaml").read_text()))
-PIPELINES = {x.id: x for x in LEGO_LIST if isinstance(x, Pipeline)}
+ENTRY_LIST = ENTRIES.validate_python(yaml.safe_load((FIXTURES / "entries.yaml").read_text()))
+PIPELINES = {x.id: x for x in ENTRY_LIST if isinstance(x, Pipeline)}
 S3 = {"type": "string", "format": "uri", "pattern": S3_URI}
 
 
 def test_simulation_has_the_expected_description():
     expected = json.loads((FIXTURES / "ogc" / "ngiab-simulation.json").read_text())
-    assert process_description(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST) == expected
+    assert process_description(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST) == expected
 
 
-@pytest.mark.parametrize("port, schema", [
+@pytest.mark.parametrize("param, schema", [
     ({"name": "x", "type": "string"}, {"type": "string"}),
     ({"name": "x", "type": "string", "default": "a"}, {"type": "string", "default": "a"}),
     ({"name": "x", "type": "string", "pattern": r"gage-\d+|cat-\d+"},
@@ -33,8 +33,8 @@ def test_simulation_has_the_expected_description():
     ({"name": "x", "type": "file", "data": "hydrowf/d"}, S3),
     ({"name": "x", "type": "directory", "data": "hydrowf/d"}, S3),
 ])
-def test_port_schema(port, schema):
-    assert port_schema(Port.model_validate(port)) == schema
+def test_param_schema(param, schema):
+    assert param_schema(Parameter.model_validate(param)) == schema
 
 
 def test_s3_pattern_accepts_any_bucket_and_rejects_other_schemes():
@@ -47,31 +47,31 @@ def test_s3_pattern_accepts_any_bucket_and_rejects_other_schemes():
 
 def test_a_dataset_input_is_an_s3_key_like_a_file():
     pipeline = PIPELINES["hydrowf/ngiab-simulation"].model_copy(deep=True)
-    pipeline.inputs[3] = Port(name="hydrofabric", type="dataset", data="hydrowf/hydrofabric")
-    schema = process_description(pipeline, LEGO_LIST)["inputs"]["hydrofabric"]["schema"]
+    pipeline.inputs[3] = Parameter(name="hydrofabric", type="dataset", data="hydrowf/hydrofabric")
+    schema = process_description(pipeline, ENTRY_LIST)["inputs"]["hydrofabric"]["schema"]
     assert schema == {"type": "string", "format": "uri", "pattern": S3_URI}
 
 
 def test_step_defaults_the_pipeline_does_not_expose_stay_hidden():
-    inputs = process_description(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST)["inputs"]
+    inputs = process_description(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST)["inputs"]
     assert "source" not in inputs and "precip_max_gap" not in inputs    # ngiab-preprocess defaults
 
 
-def with_tool_pattern(tool_id, port_name, pattern, legos=LEGO_LIST):
-    return [x.model_copy(update={"inputs": [p.model_copy(update={"pattern": pattern}) if p.name == port_name else p
-                                            for p in x.inputs]}) if x.id == tool_id else x for x in legos]
+def with_tool_pattern(tool_id, param_name, pattern, entries=ENTRY_LIST):
+    return [x.model_copy(update={"inputs": [p.model_copy(update={"pattern": pattern}) if p.name == param_name else p
+                                            for p in x.inputs]}) if x.id == tool_id else x for x in entries]
 
 
-def test_a_pipeline_input_publishes_the_pattern_of_the_tool_port_it_feeds():
-    legos = with_tool_pattern("hydrowf/ngiab-preprocess", "feature", "gage-[0-9]+")
-    schema = process_description(PIPELINES["hydrowf/ngiab-simulation"], legos)["inputs"]["feature"]["schema"]
+def test_a_pipeline_input_publishes_the_pattern_of_the_tool_param_it_feeds():
+    entries = with_tool_pattern("hydrowf/ngiab-preprocess", "feature", "gage-[0-9]+")
+    schema = process_description(PIPELINES["hydrowf/ngiab-simulation"], entries)["inputs"]["feature"]["schema"]
     assert schema == {"type": "string", "pattern": "^(?:gage-[0-9]+)$"}
 
 
 def test_a_value_bound_by_two_patterns_publishes_both():
-    legos = with_tool_pattern("hydrowf/ngiab-preprocess", "feature", "gage-[0-9]+")
+    entries = with_tool_pattern("hydrowf/ngiab-preprocess", "feature", "gage-[0-9]+")
     pipeline = PIPELINES["hydrowf/ngiab-simulation"]
     own = [p.model_copy(update={"pattern": "[a-z0-9-]{1,20}"}) if p.name == "feature" else p for p in pipeline.inputs]
-    schema = process_description(pipeline.model_copy(update={"inputs": own}), legos)["inputs"]["feature"]["schema"]
+    schema = process_description(pipeline.model_copy(update={"inputs": own}), entries)["inputs"]["feature"]["schema"]
     assert schema == {"type": "string", "allOf": [{"pattern": "^(?:[a-z0-9-]{1,20})$"},
                                                   {"pattern": "^(?:gage-[0-9]+)$"}]}
