@@ -1,17 +1,17 @@
-# Namespaced lego ids
+# Namespaced entry ids
 
 Status: draft for review (2026-12-01). An addendum to [user-data.md](user-data.md); it comes before that
 design's phase 3b (publishing kept outputs), since everything published from then on carries the new ids.
 
 ## 1. Why
 
-Lego ids are one global namespace, first come first served (hydrowf-registry `lego_ids`: the first version
+Entry ids are one global namespace, first come first served (hydrowf-registry `entry_ids`: the first version
 of an id claims it). That is the source of several problems the user-data work kept running into:
 
 - **Squatting.** Anyone may publish a datatype, so a user can claim an id a platform tool will need
   (`fim.extent`) and then decide how that tool's outputs are stored: render uses a datatype's newest version,
   and only the id's owner can publish one.
-- **Ownership needs its own machinery.** `lego_ids.owner` / `owner_group`, `?owner_group=` on the first
+- **Ownership needs its own machinery.** `entry_ids.owner` / `owner_group`, `?owner_group=` on the first
   version, and rules that compare the id's owner with the version's publisher (withdraw, user-data 6.4).
 - **Names collide.** Two users can't both call their forcing data `gages`.
 - **Dependencies are hidden.** A pipeline that names `my-forcing` depends on whoever owns that id; only the
@@ -19,7 +19,7 @@ of an id claims it). That is the source of several problems the user-data work k
 
 ## 2. The change
 
-A lego id is `<namespace>/<name>`, as on Docker Hub and GitHub:
+An entry id is `<namespace>/<name>`, as on Docker Hub and GitHub:
 
 ```yaml
 - kind: datatype
@@ -42,22 +42,22 @@ A lego id is `<namespace>/<name>`, as on Docker Hub and GitHub:
 | a username, e.g. `alice` | that user |
 | a group name, e.g. `usu-hydrology` | members of that Keycloak group |
 
-What may be published at all is unchanged (user-data 6.1: tools need `tool-authors`; a data lego's
+What may be published at all is unchanged (user-data 6.1: tools need `tool-authors`; a data source's
 location decides who may publish it). A tool-author publishing a tool under `alice/` (their own namespace)
 or a group's namespace is allowed: the namespace says whose it is.
 
 Not UUIDs: ids appear in YAML (`tool: {id, version}`, `data: …`) and in the catalog, so they must be
 readable, and a UUID with a display name on top only moves the race for a good name to the display name.
 
-## 3. Grammar (hydrowf-core `models/lego.py`)
+## 3. Grammar (hydrowf-core `models/entries.py`)
 
 ```
 Namespace = [a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?          1-39 characters, GitHub's handle rule, no dots
 Name      = [a-z0-9](?:[a-z0-9.\-]{0,61}[a-z0-9])?        1-63, ends alphanumeric, no "..", ".-" or "-."
-LegoId    = <Namespace>/<Name>                             at most 103
+EntryId   = <Namespace>/<Name>                             at most 103
 ```
 
-- `LegoId` changes; `LegoRef.id`, `Port.data`, `Port.formats`, `Step.formats` and every other place that
+- `EntryId` changes; `EntryRef.id`, `Parameter.data`, `Parameter.formats`, `Step.formats` and every other place that
   holds an id take the new form through it.
 - Reserved namespaces nobody may use at all (the model refuses them): `users`, `platform`, `uploads`
   (bucket prefixes), `admin`, `api`. `hydrowf`, the platform's, is an ordinary namespace to the model; that
@@ -80,14 +80,14 @@ LegoId    = <Namespace>/<Name>                             at most 103
   `hydrowf` is recorded by the seed, and so is every group that will publish (`seed --group <name>`): usernames
   are chosen by users and groups by admins, so a group's name is reserved before a same-named user can take it.
   If a namespace is ever taken by mistake, an admin reassigns it in the database (hydrowf-registry README).
-- `lego_ids` keeps `kind` (an id stays a datatype, a tool…), and loses `owner` and `owner_group`: the
+- `entry_ids` keeps `kind` (an id stays a datatype, a tool…), and loses `owner` and `owner_group`: the
   namespace says who may publish new versions. `?owner_group=` goes.
 - Withdraw (user-data 6.4): the namespace's owners, who may also publish where the bytes are.
 - Public tools may name only datatypes of their own namespace or `hydrowf/` (squatting, section 1): a
   `hydrowf/` tool can't depend on `alice/` data shapes.
 
-Routes take the namespace as a path segment: `GET /legos/{namespace}/{name}[/{version}]`,
-`DELETE /legos/{namespace}/{name}/{version}`, `GET /legos?namespace=<ns>`.
+Routes take the namespace as a path segment: `GET /entries/{namespace}/{name}[/{version}]`,
+`DELETE /entries/{namespace}/{name}/{version}`, `GET /entries?namespace=<ns>`.
 
 ## 5. Where ids meet names that can't hold a "/"
 
@@ -99,7 +99,7 @@ Routes take the namespace as a path segment: `GET /legos/{namespace}/{name}[/{ve
 | `generateName` (a run without a name) | `<ns>-<name>-` |
 | hosted data keys | `platform/<ns>/<name>/<version>/…` and `users/<sub>/data/<ns>/<name>/<version>/…` (user-data 3) |
 | annotations (`hydrowf/formats`, `step-formats`) | JSON: the id as is |
-| a tool's `{<output>_format}` | the datatype's **name** (`ngen-cng`), not its id: tools don't know namespaces, and released images (ngiab-to-cng) take the name. A port's `formats` must have distinct names |
+| a tool's `{<output>_format}` | the datatype's **name** (`ngen-cng`), not its id: tools don't know namespaces, and released images (ngiab-to-cng) take the name. A parameter's `formats` must have distinct names |
 
 S3 user paths keep the `sub` (`users/<sub>/…`): nobody reads them, and a `sub` never changes.
 
@@ -107,12 +107,12 @@ S3 user paths keep the `sub` (`users/<sub>/…`): nobody reads them, and a `sub`
 
 | Repo | Change |
 |---|---|
-| hydrowf-core | `Namespace`, `LegoId` grammar, reserved names; render's labels and `generateName`; `hosted_key` and `_check_location` with the namespace; tests and fixtures with `hydrowf/` ids |
+| hydrowf-core | `Namespace`, `EntryId` grammar, reserved names; render's labels and `generateName`; `hosted_key` and `_check_location` with the namespace; tests and fixtures with `hydrowf/` ids |
 | hydrowf-registry | `namespaces` table, ownership by namespace (replaces the first-claim owner), routes with the namespace, the squatting rule; a migration (kind's database is created again: nothing beyond kind) |
-| hydrowf-ogc | process ids `ns:name`; `registry/legos.yaml` with `hydrowf/` ids; labels read as two |
+| hydrowf-ogc | process ids `ns:name`; `registry/entries.yaml` with `hydrowf/` ids; labels read as two |
 | hydrowf-studio | shows and sends namespaced ids; process ids `ns:name` |
 
-The converter for `legos.yaml` prefixes every id, and every reference to one, with `hydrowf/`.
+The converter for `entries.yaml` prefixes every id, and every reference to one, with `hydrowf/`.
 
 ## 7. Edge cases
 
@@ -145,12 +145,12 @@ Before user-data phase 3b. Each its own PR:
 
 1. **hydrowf-core**: the grammar, labels, `generateName`, hosted keys, fixtures.
 2. **hydrowf-registry**: namespaces, ownership, routes, the squatting rule, the migration.
-3. **hydrowf-ogc** (after its open PR merges): process ids, `legos.yaml`, labels.
+3. **hydrowf-ogc** (after its open PR merges): process ids, `entries.yaml`, labels.
 4. **kind**: database created again and seeded; a run end to end with a namespaced pipeline.
 
 ## 10. Decisions (2026-12-01)
 
-- Lego ids are `<namespace>/<name>`; not UUIDs.
+- Entry ids are `<namespace>/<name>`; not UUIDs.
 - Publishing groups' namespaces are reserved when seeding; an admin may reassign a namespace by hand.
 - A user's namespace is their Keycloak username; groups' namespaces are their top-level group names; the
   platform's is `hydrowf`.

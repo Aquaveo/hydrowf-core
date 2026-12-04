@@ -4,11 +4,11 @@ import pytest
 import yaml
 
 from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources
-from hydrowf_core.models import LEGOS, DatatypeLego, Pipeline, ToolLego
+from hydrowf_core.models import ENTRIES, DataType, Pipeline, Tool
 
 FIXTURES = Path(__file__).parent / "fixtures"
-LEGO_LIST = LEGOS.validate_python(yaml.safe_load((FIXTURES / "legos.yaml").read_text()))
-PIPELINES = {x.id: x for x in LEGO_LIST if isinstance(x, Pipeline)}
+ENTRY_LIST = ENTRIES.validate_python(yaml.safe_load((FIXTURES / "entries.yaml").read_text()))
+PIPELINES = {x.id: x for x in ENTRY_LIST if isinstance(x, Pipeline)}
 NGEN = "awiciroh/ciroh-ngen-image@sha256:d5ee1a6c15c025f9be2f9ce140dd9cdc2e933bc30f531a41f180d45b15c8ab17"
 ENTRYPOINTS = {NGEN: ["/ngen/HelloNGEN.sh"]}
 
@@ -17,7 +17,7 @@ INPUTS = {"feature": "gage-01031510", "start_date": "2017-10-01", "end_date": "2
 
 
 def simulation(inputs=INPUTS, entrypoint=ENTRYPOINTS.get):
-    return render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, inputs, entrypoint)
+    return render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, inputs, entrypoint)
 
 
 def template(workflow, name):
@@ -29,7 +29,7 @@ def test_simulation_renders_the_expected_workflow():
 
 
 def test_keep_days_has_argo_delete_the_finished_run_and_so_its_outputs():
-    spec = render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, keep_days=30)["spec"]
+    spec = render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, keep_days=30)["spec"]
     assert spec["ttlStrategy"] == {"secondsAfterCompletion": 30 * 86400}
     assert spec["artifactGC"] == {"strategy": "OnWorkflowDeletion"}
 
@@ -41,13 +41,13 @@ def test_without_keep_days_a_run_stays_until_deleted():
 @pytest.mark.parametrize("keep_days", [0, -1, 1.5, True, "30", 3651])
 def test_keep_days_is_a_whole_number_of_days(keep_days):
     with pytest.raises(ValueError, match="keep_days"):
-        render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, keep_days=keep_days)
+        render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, keep_days=keep_days)
 
 
 @pytest.mark.parametrize("cpu, ram_mb, cores", [(4, 16384, "4"), (0.5, 512, "0.5"), (1, 1024, "1")])
 def test_memory_is_capped_at_the_request_and_cpu_is_not(cpu, ram_mb, cores):
-    tool = ToolLego(kind="tool", id="hydrowf/t", version="0.1.0", title="t", image="busybox:1.36", cpu=cpu,
-                    ram_mb=ram_mb)
+    tool = Tool(kind="tool", id="hydrowf/t", version="0.1.0", title="t", image="busybox:1.36", cpu=cpu,
+                ram_mb=ram_mb)
     assert resources(tool) == {"requests": {"cpu": cores, "memory": f"{ram_mb}Mi"},
                                "limits": {"memory": f"{ram_mb}Mi"}}
 
@@ -68,7 +68,7 @@ def test_run_becomes_the_workflow_name():
 
 def test_a_given_name_replaces_the_generated_one():
     job = "1097b650-e1f9-11f1-8c4c-0c54150d835b"          # a pygeoapi job id (uuid1)
-    wf = render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, name=job)
+    wf = render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, name=job)
     assert wf["metadata"]["name"] == job and "generateName" not in wf["metadata"]
     assert simulation()["metadata"]["generateName"] == "hydrowf-ngiab-simulation-"
 
@@ -80,7 +80,7 @@ def test_without_an_entrypoint_argo_looks_it_up():
 
 def test_iceberg_data_has_no_argo_driver():
     with pytest.raises(UnsupportedForArgo, match="hydrowf/hydrofabric-v2.2 is iceberg data: Argo has no driver for it"):
-        render(PIPELINES["hydrowf/ngiab-prepare"], LEGO_LIST, {"outlet": "gage-1", "start": "a", "end": "b"})
+        render(PIPELINES["hydrowf/ngiab-prepare"], ENTRY_LIST, {"outlet": "gage-1", "start": "a", "end": "b"})
 
 
 @pytest.mark.parametrize("inputs, message", [
@@ -118,7 +118,7 @@ def test_defaults_are_the_registrys_text_not_the_callers():
     pipeline = PIPELINES["hydrowf/ngiab-simulation"]
     inputs = [p.model_copy(update={"default": "{{workflow.name}}"}) if p.name == "configuration_name" else p
               for p in pipeline.inputs]
-    workflow = render(pipeline.model_copy(update={"inputs": inputs}), LEGO_LIST, INPUTS, ENTRYPOINTS.get)
+    workflow = render(pipeline.model_copy(update={"inputs": inputs}), ENTRY_LIST, INPUTS, ENTRYPOINTS.get)
     assert "{{workflow.name}}" in template(workflow, "step-to-cng")["container"]["args"]
 
 
@@ -129,18 +129,18 @@ def with_pattern(name, pattern):
     return pipeline.model_copy(update={"inputs": inputs})
 
 
-def test_a_tool_ports_pattern_holds_for_values_from_the_pipeline():
-    legos = [x.model_copy(update={"inputs": [p.model_copy(update={"pattern": "gage-[0-9]+"})
-                                             if p.name == "feature" else p for p in x.inputs]})
-             if x.id == "hydrowf/ngiab-preprocess" else x for x in LEGO_LIST]
-    render(PIPELINES["hydrowf/ngiab-simulation"], legos, INPUTS, ENTRYPOINTS.get)   # gage-01031510
+def test_a_tool_params_pattern_holds_for_values_from_the_pipeline():
+    entries = [x.model_copy(update={"inputs": [p.model_copy(update={"pattern": "gage-[0-9]+"})
+                                               if p.name == "feature" else p for p in x.inputs]})
+               if x.id == "hydrowf/ngiab-preprocess" else x for x in ENTRY_LIST]
+    render(PIPELINES["hydrowf/ngiab-simulation"], entries, INPUTS, ENTRYPOINTS.get)   # gage-01031510
     with pytest.raises(BadInputs, match=r"input feature \(step preprocess.feature\): 'cat-5173' does not match"):
-        render(PIPELINES["hydrowf/ngiab-simulation"], legos, {**INPUTS, "feature": "cat-5173"}, ENTRYPOINTS.get)
+        render(PIPELINES["hydrowf/ngiab-simulation"], entries, {**INPUTS, "feature": "cat-5173"}, ENTRYPOINTS.get)
 
 
 def tiny():
     """A tool whose output path is an input, and a pipeline that hands that input to the caller."""
-    return LEGOS.validate_python([
+    return ENTRIES.validate_python([
         {"kind": "tool", "id": "hydrowf/t", "version": "0.1.0", "title": "t", "image": "busybox:1.36",
          "args": ["{name}"], "inputs": [{"name": "name", "type": "string"}],
          "outputs": [{"name": "out", "type": "directory", "data": "hydrowf/d", "path": "{name}"}]},
@@ -155,29 +155,29 @@ def tiny():
 @pytest.mark.parametrize("value", ["../../var/run/secrets/kubernetes.io/serviceaccount", "a/../../x", "/etc",
                                    "a//b", "", "."])
 def test_a_path_an_input_fills_stays_under_the_workdir(value):
-    legos = tiny()
+    entries = tiny()
     with pytest.raises(BadInputs, match="outside /work"):
-        render(legos[-1], legos, {"name": value})
+        render(entries[-1], entries, {"name": value})
 
 
 def test_a_path_an_input_fills_may_have_folders():
-    legos = tiny()
-    workflow = render(legos[-1], legos, {"name": "runs/ngen-run"})
+    entries = tiny()
+    workflow = render(entries[-1], entries, {"name": "runs/ngen-run"})
     assert template(workflow, "step-s")["outputs"]["artifacts"][0]["path"] == "/work/runs/ngen-run"
 
 
-def test_an_input_must_match_its_ports_pattern():
+def test_an_input_must_match_its_params_pattern():
     pipeline = with_pattern("start_date", r"\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?")
-    render(pipeline, LEGO_LIST, INPUTS, ENTRYPOINTS.get)                     # 2017-10-01 matches
-    render(pipeline, LEGO_LIST, {**INPUTS, "start_date": "2017-10-01 06:00"}, ENTRYPOINTS.get)
+    render(pipeline, ENTRY_LIST, INPUTS, ENTRYPOINTS.get)                     # 2017-10-01 matches
+    render(pipeline, ENTRY_LIST, {**INPUTS, "start_date": "2017-10-01 06:00"}, ENTRYPOINTS.get)
     for bad in ("2017/10/01", "2017-10-01T06:00", "2017-10-01 06:00 junk",   # the whole value must match
                 "\u0662\u0660\u0661\u0667-\u0661\u0660-\u0660\u0661"):     # Arabic-Indic digits: \d is ASCII
         with pytest.raises(BadInputs, match="input start_date: .* does not match"):
-            render(pipeline, LEGO_LIST, {**INPUTS, "start_date": bad}, ENTRYPOINTS.get)
+            render(pipeline, ENTRY_LIST, {**INPUTS, "start_date": bad}, ENTRYPOINTS.get)
 
 
 def test_caller_labels_join_renders_own():
-    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get,
+    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get,
                       labels={"hydrowf/owner": "user-1"})
     assert workflow["metadata"]["labels"] == {"hydrowf/owner": "user-1", "hydrowf/namespace": "hydrowf",
                                               "hydrowf/pipeline": "ngiab-simulation", "hydrowf/version": "0.1.0"}
@@ -196,10 +196,10 @@ def test_caller_labels_join_renders_own():
 ])
 def test_caller_labels_are_checked(labels, message):
     with pytest.raises(ValueError, match=message):
-        render(PIPELINES["hydrowf/ngiab-simulation"], LEGO_LIST, INPUTS, ENTRYPOINTS.get, labels=labels)
+        render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, labels=labels)
 
 
-# ---- how outputs are stored: their data lego's archive (none: files; tgz: one .tgz)
+# ---- how outputs are stored: their data source's archive (none: files; tgz: one .tgz)
 
 
 def outputs_of(workflow):
@@ -215,15 +215,15 @@ def output_keys(workflow):
 
 
 def with_archive(data_id, archive, version=None):
-    """The fixture legos with `data_id`'s storage set to `archive` (as a new version when given)."""
+    """The fixture entries with `data_id`'s storage set to `archive` (as a new version when given)."""
     changed = []
-    for lego in LEGO_LIST:
-        if isinstance(lego, DatatypeLego) and lego.id == data_id:
-            storage = lego.storage.model_copy(update={"archive": archive})
-            new = lego.model_copy(update={"storage": storage, **({"version": version} if version else {})})
-            changed += [lego, new] if version else [new]
+    for entry in ENTRY_LIST:
+        if isinstance(entry, DataType) and entry.id == data_id:
+            storage = entry.storage.model_copy(update={"archive": archive})
+            new = entry.model_copy(update={"storage": storage, **({"version": version} if version else {})})
+            changed += [entry, new] if version else [new]
         else:
-            changed.append(lego)
+            changed.append(entry)
     return changed
 
 
@@ -233,26 +233,26 @@ def test_outputs_are_files_unless_their_data_says_tgz():
     assert outputs["step-to-cng"] == {"cng": {"none": {}}}                 # ngen-cng: the default, files
 
 
-def test_a_data_lego_without_archive_means_files():
-    legos = with_archive("hydrowf/ngen-run", "none")
-    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], legos, INPUTS, ENTRYPOINTS.get)
+def test_a_datatype_without_archive_means_files():
+    entries = with_archive("hydrowf/ngen-run", "none")
+    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], entries, INPUTS, ENTRYPOINTS.get)
     assert outputs_of(workflow)["step-run"] == {"ngen-run": {"none": {}}}
 
 
-def test_the_latest_version_of_a_data_lego_decides():
+def test_the_latest_version_of_a_datatype_decides():
     nine = with_archive("hydrowf/ngen-cng", "none", version="9.0.0")
     ten = with_archive("hydrowf/ngen-cng", "tgz", version="10.0.0")
     newer = [x for x in ten if x.id == "hydrowf/ngen-cng" and x.version == "10.0.0"]
     older = [x for x in nine if not (x.id == "hydrowf/ngen-cng" and x.version == "10.0.0")]
-    legos = newer + older                                   # the newest first: order doesn't decide
-    assert output_archives(legos)["hydrowf/ngen-cng"] == "tgz"      # 10.0.0 > 9.0.0 as numbers (not as text)
-    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], legos, INPUTS, ENTRYPOINTS.get)
+    entries = newer + older                                   # the newest first: order doesn't decide
+    assert output_archives(entries)["hydrowf/ngen-cng"] == "tgz"      # 10.0.0 > 9.0.0 as numbers (not as text)
+    workflow = render(PIPELINES["hydrowf/ngiab-simulation"], entries, INPUTS, ENTRYPOINTS.get)
     assert outputs_of(workflow)["step-to-cng"] == {"cng": None}
 
 
 def test_archive_is_none_or_tgz():
     with pytest.raises(ValueError, match="none|tgz"):
-        LEGOS.validate_python([{"kind": "datatype", "id": "hydrowf/d", "version": "1.0.0", "title": "d",
+        ENTRIES.validate_python([{"kind": "datatype", "id": "hydrowf/d", "version": "1.0.0", "title": "d",
                                 "storage": {"driver": "stac", "format": "other", "archive": "zip"}}])
 
 
@@ -264,8 +264,8 @@ def test_a_directory_output_key_ends_in_a_slash_so_gc_deletes_its_files():
 
 def test_a_file_output_keeps_its_name_in_its_own_folder():
     from hydrowf_core.adapters.argo import output_artifact
-    from hydrowf_core.models import Port
-    port = Port(name="region", type="file", data="hydrowf/hydrofabric-gpkg", path="out/region.gpkg")
-    artifact = output_artifact(port, "/work/out/region.gpkg", {})
+    from hydrowf_core.models import Parameter
+    param = Parameter(name="region", type="file", data="hydrowf/hydrofabric-gpkg", path="out/region.gpkg")
+    artifact = output_artifact(param, "/work/out/region.gpkg", {})
     assert artifact["s3"] == {"key": "{{workflow.name}}/{{pod.name}}/region/region.gpkg"}
     assert artifact["archive"] == {"none": {}}

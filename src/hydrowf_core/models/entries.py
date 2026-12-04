@@ -1,17 +1,17 @@
-"""hydrowf lego models (design sketch, pydantic v2).
+"""hydrowf entry models (design sketch, pydantic v2).
 
-Four kinds of lego live in one registry:
-- ToolLego: compute (image + args + typed ports)
-- DatatypeLego: the shape of some data (how every copy is stored); what tool ports name
-- DataLego: one copy of a datatype, at one place (our bucket, someone else's URL, Iceberg tables)
+Four kinds of entry live in one registry:
+- Tool: compute (image + args + typed parameters)
+- DataType: the shape of some data (how every copy is stored); what tool parameters name
+- DataSource: one copy of a datatype, at one place (our bucket, someone else's URL, Iceberg tables)
 - Pipeline: steps of tools wired together
 
-A Port of type file/directory/dataset names the datatype it carries, so the canvas only connects
-matching ports, and a data lego fits a port when its `type` is that datatype. Storage specs are generic
+A Parameter of type file/directory/dataset names the datatype it carries, so the canvas only connects
+matching parameters, and a data source fits a parameter when its `type` is that datatype. Storage specs are generic
 (iceberg / stac / external): the platform knows kinds of data, never domains.
 
 Not modelled here on purpose: who may create what (backend authorization, hydrowf-registry: by where a
-data lego's bytes are; tools by the tool-authors group).
+data source's bytes are; tools by the tool-authors group).
 
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Fiel
                       model_validator)
 from pydantic_core import SchemaError
 
-# A lego id is <namespace>/<name> (design namespaces.md): the namespace is its owner, a Keycloak username,
+# An entry id is <namespace>/<name> (design namespaces.md): the namespace is its owner, a Keycloak username,
 # a top-level group, or `hydrowf` (the platform); the name is [a-z0-9.-], at most 63, starting and ending with
 # a letter or digit and with no "..", ".-" or "-." (a run's name goes into a Kubernetes label value and its
 # generateName, a DNS name).
@@ -38,39 +38,39 @@ NAME_SEQUENCES = ("..", ".-", "-.")                     # not in a DNS label seq
 RESERVED_NAMESPACES = frozenset({"users", "platform", "uploads", "admin", "api"})   # bucket prefixes, routes
 
 
-def unreserved(lego_id: str) -> str:
-    """`lego_id` unless its namespace is one nobody may publish under, or its name holds a sequence a DNS name
+def unreserved(entry_id: str) -> str:
+    """`entry_id` unless its namespace is one nobody may publish under, or its name holds a sequence a DNS name
     can't (it becomes part of a run's generateName)."""
-    if namespace_of(lego_id) in RESERVED_NAMESPACES:
-        raise ValueError(f"{lego_id}: the namespace {namespace_of(lego_id)!r} is reserved")
-    if any(seq in name_of(lego_id) for seq in NAME_SEQUENCES):
-        raise ValueError(f"{lego_id}: a name holds no {', '.join(repr(s) for s in NAME_SEQUENCES)}")
-    return lego_id
+    if namespace_of(entry_id) in RESERVED_NAMESPACES:
+        raise ValueError(f"{entry_id}: the namespace {namespace_of(entry_id)!r} is reserved")
+    if any(seq in name_of(entry_id) for seq in NAME_SEQUENCES):
+        raise ValueError(f"{entry_id}: a name holds no {', '.join(repr(s) for s in NAME_SEQUENCES)}")
+    return entry_id
 
 
-LegoId = Annotated[str, Field(pattern=rf"^{NAMESPACE}/{NAME}$", max_length=103), AfterValidator(unreserved)]
-LEGO_ID = TypeAdapter(LegoId)                           # LegoId's check, for a plain string
+EntryId = Annotated[str, Field(pattern=rf"^{NAMESPACE}/{NAME}$", max_length=103), AfterValidator(unreserved)]
+ENTRY_ID = TypeAdapter(EntryId)                           # EntryId's check, for a plain string
 
 
-def namespace_of(lego_id: str) -> str:
-    """The namespace of a lego id: alice/my-run -> alice."""
-    return lego_id.partition("/")[0]
+def namespace_of(entry_id: str) -> str:
+    """The namespace of an entry id: alice/my-run -> alice."""
+    return entry_id.partition("/")[0]
 
 
-def name_of(lego_id: str) -> str:
-    """The name of a lego id within its namespace: alice/my-run -> my-run."""
-    return lego_id.partition("/")[2]
+def name_of(entry_id: str) -> str:
+    """The name of an entry id within its namespace: alice/my-run -> my-run."""
+    return entry_id.partition("/")[2]
 
 
-def ogc_id(lego_id: str) -> str:
-    """A lego id as one URL path segment, for /ogc process ids and STAC collection ids: hydrowf:ngen-run."""
-    return lego_id.replace("/", ":", 1)
+def ogc_id(entry_id: str) -> str:
+    """An entry id as one URL path segment, for /ogc process ids and STAC collection ids: hydrowf:ngen-run."""
+    return entry_id.replace("/", ":", 1)
 
 
-def lego_id_of(ogc: str) -> str:
+def entry_id_of(ogc: str) -> str:
     """ogc_id's inverse: hydrowf:ngen-run -> hydrowf/ngen-run. ValueError (a pydantic ValidationError) when
-    the result isn't a lego id (no ":", two of them, a bad namespace or name)."""
-    return LEGO_ID.validate_python(ogc.replace(":", "/", 1) if ogc.count(":") == 1 else "")
+    the result isn't an entry id (no ":", two of them, a bad namespace or name)."""
+    return ENTRY_ID.validate_python(ogc.replace(":", "/", 1) if ogc.count(":") == 1 else "")
 
 
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it
@@ -86,8 +86,8 @@ class Visibility(str, Enum):
     PUBLIC = "public"
 
 
-class LegoBase(Strict):
-    id: LegoId
+class EntryBase(Strict):
+    id: EntryId
     version: SemVer                       # immutable: a change is a new version
     title: Annotated[str, Field(max_length=200)]
     description: Annotated[str, Field(max_length=10_000)] = ""
@@ -95,16 +95,16 @@ class LegoBase(Strict):
     visibility: Visibility = Visibility.OWNER
 
 
-class LegoRef(Strict):
-    """A pinned reference to a registered lego: pipelines never float to 'latest'."""
-    id: LegoId
+class EntryRef(Strict):
+    """A pinned reference to a registered entry: pipelines never float to 'latest'."""
+    id: EntryId
     version: SemVer
 
     def key(self) -> tuple[str, str]:
         return (self.id, self.version)
 
 
-# ------------------------------------------------------------------ data legos
+# ------------------------------------------------------------------ data sources
 
 class ColumnType(str, Enum):
     STRING = "string"
@@ -196,7 +196,7 @@ class TableSpec(Strict):
 
 
 class IcebergStorage(Strict):
-    """Tables: their schemas. Where each table is, is the data lego's (DataLego.tables)."""
+    """Tables: their schemas. Where each table is, is the data source's (DataSource.tables)."""
     driver: Literal["iceberg"]
     tables: dict[str, TableSpec]
 
@@ -208,7 +208,7 @@ UPLOADS_PREFIX = "uploads/"             # uploads/<sub>/<upload id>/...: uploads
 
 
 def k8s_name(name: str) -> str:
-    """A port or step name as Kubernetes and the artifact keys spell it (my_out: my-out): an output's folder in
+    """A parameter or step name as Kubernetes and the artifact keys spell it (my_out: my-out): an output's folder in
     a run's keys, and its Argo artifact name."""
     return name.replace("_", "-")
 
@@ -226,7 +226,7 @@ def hosted_key(key: str | None) -> str | None:
     """`key` if it is a plain key where hosted data may live: platform/<ns>/<name>/<version>/<something> or
     users/<sub>/data/<ns>/<name>/<version>/<something> (sealed uploads) or users/<sub>/runs/<job>/<step>/
     <something> (a job's output). Never uploads/ (an upload in progress) or anywhere else. Which
-    id, version and user it must name is the data lego's check (DataLego) and the registry's (whose `sub`)."""
+    id, version and user it must name is the data source's check (DataSource) and the registry's (whose `sub`)."""
     if key is None:
         return None
     parts = plain_key_parts(key)
@@ -250,8 +250,8 @@ class StacStorage(Strict):
     # How a job's outputs of this datatype are stored: as files ("none": each file its own object, so STAC,
     # maps and readers reach them), or packed into one .tgz ("tgz": working data nobody browses). Files
     # keep no empty directories, file modes or symlinks: a working folder that needs them is "tgz". With
-    # "none", a tool must write what its port says (a file for `file`, a directory for `directory`): a
-    # directory written to a `file` port is stored under a key artifact GC won't clear.
+    # "none", a tool must write what its parameter says (a file for `file`, a directory for `directory`): a
+    # directory written to a `file` parameter is stored under a key artifact GC won't clear.
     archive: Literal["none", "tgz"] = "none"
     item_from: str | None = "manifest.json"   # per-file metadata the producing tool writes
     properties: dict[str, str] = {}       # STAC property -> manifest / run field
@@ -299,7 +299,7 @@ def public_host(url: str) -> str:
 
 
 class ExternalStorage(Strict):
-    """Someone else's public data, read in place by the tool from the data lego's `url`."""
+    """Someone else's public data, read in place by the tool from the data source's `url`."""
     driver: Literal["external"]
     format: Literal["zarr", "netcdf", "parquet", "cog", "api", "other"]
     access: Literal["anonymous"] = "anonymous"              # v1: no stored credentials
@@ -311,10 +311,10 @@ ExternalUrl = Annotated[str, Field(pattern=r"^(s3|https)://", max_length=2048), 
 TableName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*$", max_length=255)]
 
 
-class DatatypeLego(LegoBase):
-    """The shape of some data: what every copy looks like and how it is stored. Tool ports name datatypes
-    (Port.data, Port.formats), so one tool runs on any copy. A datatype has no bytes; its copies are data
-    legos (DataLego.type) and the outputs of runs."""
+class DataType(EntryBase):
+    """The shape of some data: what every copy looks like and how it is stored. Tool parameters name datatypes
+    (Parameter.data, Parameter.formats), so one tool runs on any copy. A datatype has no bytes; its copies are data
+    sources (DataSource.type) and the outputs of runs."""
     kind: Literal["datatype"] = "datatype"
     storage: Storage
 
@@ -347,21 +347,21 @@ MEMO_KEY = re.compile(r"[0-9a-f]{64}")             # a memo key: a sha256 (adapt
 
 
 class ProducedBy(Strict):
-    """The job step that wrote a data lego's bytes. Set by the service that ran the job, never by a client
+    """The job step that wrote a data source's bytes. Set by the service that ran the job, never by a client
     (the registry takes it only from hydrowf-ogc). `key` is the step's memo key, when it has one."""
     job: JobName
-    pipeline: LegoRef
+    pipeline: EntryRef
     step: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # a StepName
-    output: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]               # the tool's output port
+    output: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]               # the tool's output parameter
     key: Annotated[str, Field(pattern=rf"^{MEMO_KEY.pattern}$")] | None = None   # sha256
 
 
-class DataLego(LegoBase):
+class DataSource(EntryBase):
     """One copy of a datatype (`type`), at one place: exactly one of `location` (our bucket), `url` (someone
     else's public URL) or `tables` (Iceberg). Which one must match the datatype's driver: a check across
-    legos (registry.check), since it needs the datatype."""
+    entries (registry.check), since it needs the datatype."""
     kind: Literal["data"] = "data"
-    type: LegoRef                         # the datatype this is a copy of
+    type: EntryRef                         # the datatype this is a copy of
     location: Annotated[str | None, Field(max_length=1024), AfterValidator(hosted_key)] = None
     url: ExternalUrl | None = None
     tables: Annotated[dict[TableName, TableName], Field(max_length=64)] | None = None   # table -> where it is
@@ -369,7 +369,7 @@ class DataLego(LegoBase):
     produced_by: ProducedBy | None = None
 
     @model_validator(mode="after")
-    def check_data(self) -> DataLego:
+    def check_data(self) -> DataSource:
         places = [name for name in ("location", "url", "tables") if getattr(self, name) is not None]
         if len(places) != 1:
             raise ValueError(f"data {self.id}: exactly one of location, url or tables "
@@ -383,7 +383,7 @@ class DataLego(LegoBase):
         return self
 
     def _check_location(self, parts: list[str]) -> None:
-        """The location names this lego (platform/<ns>/<name>/<version>/, users/<sub>/data/<ns>/<name>/
+        """The location names this entry (platform/<ns>/<name>/<version>/, users/<sub>/data/<ns>/<name>/
         <version>/) or the job step `produced_by` names (users/<sub>/runs/<job>/<step>/<output>)."""
         own = [namespace_of(self.id), name_of(self.id), self.version]
         if parts[0] == "platform" and parts[1:4] != own:
@@ -404,13 +404,13 @@ class DataLego(LegoBase):
                              "(users/<sub>/runs/<job>/<step>/<output>)")
 
 
-# ------------------------------------------------------------------ tool legos
+# ------------------------------------------------------------------ tools
 
 SCALAR_TYPES = ("string", "int", "float", "boolean", "enum")
 DATA_TYPES = ("file", "directory", "dataset")
 Scalar = Union[str, int, float, bool]
 
-# Python types a constant may have for each scalar port type (bool is an int in Python: keep it apart).
+# Python types a constant may have for each scalar parameter type (bool is an int in Python: keep it apart).
 VALUE_TYPES = {"string": (str,), "enum": (str,), "int": (int,), "float": (int, float), "boolean": (bool,)}
 
 
@@ -429,17 +429,17 @@ def anchored(pattern: str) -> str:
     return f"^(?:{pattern})$"
 
 
-def value_problem(port_type: str, symbols: list[str], value: Scalar, pattern: str | None = None) -> str | None:
-    """Why `value` can't be a value of a port of `port_type`, or None if it can. `pattern` must match
+def value_problem(param_type: str, symbols: list[str], value: Scalar, pattern: str | None = None) -> str | None:
+    """Why `value` can't be a value of a parameter of `param_type`, or None if it can. `pattern` must match
     the whole of a string value."""
-    allowed = VALUE_TYPES.get(port_type)
+    allowed = VALUE_TYPES.get(param_type)
     if allowed is None:
-        return f"a {port_type} port can't take a constant"
+        return f"a {param_type} parameter can't take a constant"
     if isinstance(value, bool) and bool not in allowed:
-        return f"{value!r} is a boolean, the port is {port_type}"
+        return f"{value!r} is a boolean, the parameter is {param_type}"
     if not isinstance(value, allowed):
-        return f"{value!r} is not a {port_type}"
-    if port_type == "enum" and value not in symbols:
+        return f"{value!r} is not a {param_type}"
+    if param_type == "enum" and value not in symbols:
         return f"{value!r} is not one of {symbols}"
     if pattern is not None:
         if not value.isascii():           # Rust's \d also takes other scripts' digits
@@ -485,7 +485,7 @@ def fill(text: str, values: dict[str, Scalar]) -> str:
     return PLACEHOLDER.sub(one, text)
 
 
-class Port(Strict):
+class Parameter(Strict):
     """An input or output of a tool or pipeline.
 
     file/directory: bytes the runtime moves through S3 (Argo artifacts); `path` says where they sit
@@ -495,11 +495,11 @@ class Port(Strict):
     """
     name: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]
     type: Literal["string", "int", "float", "boolean", "enum", "file", "directory", "dataset"]
-    data: LegoId | None = None            # file/directory/dataset: the datatype this port carries
+    data: EntryId | None = None            # file/directory/dataset: the datatype this parameter carries
     # file/directory outputs that can be written in several formats: the datatypes, the first is the
     # default. Instead of `data`. A pipeline step picks one (Step.formats); the tool reads the choice
     # from {<name>_format}.
-    formats: Annotated[list[LegoId], Field(max_length=32)] = []
+    formats: Annotated[list[EntryId], Field(max_length=32)] = []
     symbols: list[str] = []               # enum only
     # string only: a regex the whole (ASCII) value must match, run by pydantic on Rust's regex engine.
     # It is also the OGC schema's pattern, so the only (? group is (?:...); Rust refuses lookarounds,
@@ -512,48 +512,48 @@ class Port(Strict):
 
     @property
     def choices(self) -> list[str]:
-        """The datatypes this port can carry: its formats, or its one `data` (none for scalars)."""
+        """The datatypes this parameter can carry: its formats, or its one `data` (none for scalars)."""
         return list(self.formats) or ([self.data] if self.data else [])
 
     @model_validator(mode="after")
-    def check_port(self) -> Port:
+    def check_param(self) -> Parameter:
         if self.formats:
             if self.type not in ("file", "directory"):
-                raise ValueError(f"port {self.name}: only file/directory ports list `formats`")
+                raise ValueError(f"parameter {self.name}: only file/directory parameters list `formats`")
             if self.data:
-                raise ValueError(f"port {self.name}: `formats` replaces `data`; give one or the other")
+                raise ValueError(f"parameter {self.name}: `formats` replaces `data`; give one or the other")
             if len(self.formats) < 2 or len(set(self.formats)) != len(self.formats):
-                raise ValueError(f"port {self.name}: `formats` lists at least two different data legos "
+                raise ValueError(f"parameter {self.name}: `formats` lists at least two different datatypes "
                                  "(one format is `data`)")
             names = [name_of(f) for f in self.formats]
             if len(set(names)) != len(names):     # the tool is told a format's name: {<output>_format}
-                raise ValueError(f"port {self.name}: `formats` names two datatypes of one name "
+                raise ValueError(f"parameter {self.name}: `formats` names two datatypes of one name "
                                  f"({', '.join(self.formats)}): the tool is told the name only")
         if self.type in DATA_TYPES and not self.choices:
-            raise ValueError(f"port {self.name}: a {self.type} port needs `data` (a data lego id; "
+            raise ValueError(f"parameter {self.name}: a {self.type} parameter needs `data` (a datatype id; "
                              "for outputs, or `formats`)")
         if self.type not in DATA_TYPES and self.data:
-            raise ValueError(f"port {self.name}: only file/directory/dataset ports carry `data`")
+            raise ValueError(f"parameter {self.name}: only file/directory/dataset parameters carry `data`")
         if (self.type == "enum") != bool(self.symbols):
-            raise ValueError(f"port {self.name}: `symbols` goes with type enum, and only with it")
+            raise ValueError(f"parameter {self.name}: `symbols` goes with type enum, and only with it")
         if self.path is not None and self.type not in ("file", "directory"):
-            raise ValueError(f"port {self.name}: only file/directory ports have a `path`")
+            raise ValueError(f"parameter {self.name}: only file/directory parameters have a `path`")
         if self.pattern is not None:
             if self.type != "string":
-                raise ValueError(f"port {self.name}: only string ports have a `pattern`")
+                raise ValueError(f"parameter {self.name}: only string parameters have a `pattern`")
             if OTHER_GROUP.search(self.pattern):
-                raise ValueError(f"port {self.name}: pattern {self.pattern!r}: the only (? group is (?:...), "
+                raise ValueError(f"parameter {self.name}: pattern {self.pattern!r}: the only (? group is (?:...), "
                                  "as JSON Schema clients read it")
             try:
                 TypeAdapter(Annotated[str, Field(pattern=self.pattern)])   # alone: a)|(b would hide in the anchors
                 whole_match(self.pattern)
             except SchemaError as err:
-                raise ValueError(f"port {self.name}: pattern {self.pattern!r} is not one pydantic's "
+                raise ValueError(f"parameter {self.name}: pattern {self.pattern!r} is not one pydantic's "
                                  f"regex engine takes: {str(err).splitlines()[-1].strip()}") from err
         if self.default is not None:
             problem = value_problem(self.type, self.symbols, self.default, self.pattern)
             if problem:
-                raise ValueError(f"port {self.name}: default {problem}")
+                raise ValueError(f"parameter {self.name}: default {problem}")
         return self
 
 
@@ -563,7 +563,7 @@ class ArgGroup(Strict):
     args: Annotated[list[str], Field(min_length=1)]
 
 
-class ToolLego(LegoBase):
+class Tool(EntryBase):
     """A container tool. The runtime stages file/directory inputs at their paths under `workdir`,
     writes `files`, runs `command` (or the image's ENTRYPOINT) with `argv(...)`, then collects
     file/directory outputs from their paths."""
@@ -571,8 +571,8 @@ class ToolLego(LegoBase):
     image: Annotated[str, Field(pattern=r"^[^:@\s]+(:[\w.\-]+|@sha256:[0-9a-f]{64})$")]  # pinned
     command: list[str] | None = None      # fixed words; None: the image's ENTRYPOINT
     args: list[Union[str, ArgGroup]] = []  # "{name}" is an input's value, {workdir}, {cpu} or {run}
-    inputs: list[Port] = []
-    outputs: list[Port] = []
+    inputs: list[Parameter] = []
+    outputs: list[Parameter] = []
     workdir: AbsPath = "/work"            # also where relative paths start
     env: dict[str, str] = {}              # values may use placeholders
     files: dict[RelPath, str] = {}        # extra files under workdir (path -> content), e.g. markers
@@ -585,26 +585,26 @@ class ToolLego(LegoBase):
     runs_on: list[Literal["argo", "hpc"]] = ["argo", "hpc"]
 
     @model_validator(mode="after")
-    def check_tool(self) -> ToolLego:
-        for side, ports in (("input", self.inputs), ("output", self.outputs)):
-            names = [p.name for p in ports]
+    def check_tool(self) -> Tool:
+        for side, params in (("input", self.inputs), ("output", self.outputs)):
+            names = [p.name for p in params]
             if len(names) != len(set(names)):
                 raise ValueError(f"{side} names must be unique")
         inputs = {p.name: p for p in self.inputs}
         for name in RUNTIME_NAMES:
             if name in inputs:
                 raise ValueError(f"input {name!r}: the name is reserved for the runtime")
-        for port in self.inputs:
-            if port.formats:
-                raise ValueError(f"input {port.name}: only outputs list `formats`; an input takes one `data`")
+        for param in self.inputs:
+            if param.formats:
+                raise ValueError(f"input {param.name}: only outputs list `formats`; an input takes one `data`")
         choices = {format_name(p.name): p for p in self.outputs if p.formats}   # {<output>_format}
         for name in choices:
             if name in inputs:
                 raise ValueError(f"input {name!r}: the name is reserved for the format of output "
                                  f"{choices[name].name!r}")
-        for port in self.outputs:
-            if port.type in ("file", "directory") and port.path is None:
-                raise ValueError(f"output {port.name}: a {port.type} output needs a `path`")
+        for param in self.outputs:
+            if param.type in ("file", "directory") and param.path is None:
+                raise ValueError(f"output {param.name}: a {param.type} output needs a `path`")
         for word in self.command or []:
             if PLACEHOLDER.search(word):
                 raise ValueError(f"command {word!r}: placeholders go in `args`, not `command`")
@@ -629,10 +629,10 @@ class ToolLego(LegoBase):
                     if always:              # an ArgGroup may be left out: the tool would never hear it
                         used.add(name)
                     continue
-                port = inputs.get(name)
-                if port is None:
+                param = inputs.get(name)
+                if param is None:
                     raise ValueError(f"{where} {text!r}: {{{name}}} is not an input")
-                if port.optional and port.default is None and name != group:
+                if param.optional and param.default is None and name != group:
                     raise ValueError(f"{where} {text!r}: {{{name}}} is optional; "
                                      f"put it in a group with when: {name}")
 
@@ -646,9 +646,9 @@ class ToolLego(LegoBase):
                 check(arg, "args", always=True)
         for key, value in self.env.items():
             check(value, f"env {key}", always=True)
-        for port in self.inputs + self.outputs:
-            if port.path:
-                check(port.path, f"{port.name} path", in_path=True)
+        for param in self.inputs + self.outputs:
+            if param.path:
+                check(param.path, f"{param.name} path", in_path=True)
         for path in self.files:
             check(path, "files", in_path=True)
         if unused := sorted(choices.keys() - used):
@@ -691,19 +691,19 @@ class Link(Strict):
     output: str
 
 
-class DataSource(Strict):
-    data: LegoRef                         # a registered data lego (a copy of the port's datatype)
+class DataInput(Strict):
+    data: EntryRef                         # a registered data source (a copy of the parameter's datatype)
 
 
-Source = Union[Value, PipelineInput, Link, DataSource]
+Source = Union[Value, PipelineInput, Link, DataInput]
 StepName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # also the Argo task name
 
 
 class Step(Strict):
     name: StepName
-    tool: LegoRef
-    inputs: dict[str, Source] = {}        # tool input port name -> where its value comes from
-    formats: dict[str, LegoId] = {}       # tool output port name -> the format it writes (Port.formats)
+    tool: EntryRef
+    inputs: dict[str, Source] = {}        # tool input parameter name -> where its value comes from
+    formats: dict[str, EntryId] = {}       # tool output parameter name -> the format it writes (Parameter.formats)
 
 
 def format_name(output: str) -> str:
@@ -712,20 +712,20 @@ def format_name(output: str) -> str:
 
 
 def semver(version: str) -> tuple[int, ...]:
-    """A lego version as numbers, for ordering versions: 1.10.0 is newer than 1.9.0."""
+    """An entry version as numbers, for ordering versions: 1.10.0 is newer than 1.9.0."""
     return tuple(int(part) for part in version.split("."))      # SemVer: at most 32 characters
 
 
-def chosen_format(step: Step, port: Port) -> str | None:
-    """The datatype `step` writes to its tool's output `port`: the step's choice, else the first format."""
-    return step.formats.get(port.name) or next(iter(port.choices), None)
+def chosen_format(step: Step, param: Parameter) -> str | None:
+    """The datatype `step` writes to its tool's output `param`: the step's choice, else the first format."""
+    return step.formats.get(param.name) or next(iter(param.choices), None)
 
 
-class Pipeline(LegoBase):
+class Pipeline(EntryBase):
     """Steps wired together. Checks here only need the pipeline itself; checks that need the
-    tools and data legos (ports exist, types match) are in hydrowf_core.registry."""
+    tools and data sources (parameters exist, types match) are in hydrowf_core.registry."""
     kind: Literal["pipeline"] = "pipeline"
-    inputs: list[Port] = []               # what a run must provide
+    inputs: list[Parameter] = []               # what a run must provide
     outputs: dict[str, Link] = {}         # pipeline output name -> a step output
     steps: Annotated[list[Step], Field(min_length=1)]
 
@@ -735,15 +735,15 @@ class Pipeline(LegoBase):
         if len(set(names)) != len(names):
             raise ValueError(f"step names must be unique: {sorted(n for n in set(names) if names.count(n) > 1)}")
         declared = {p.name for p in self.inputs}
-        for port in self.inputs:
-            if port.formats:
-                raise ValueError(f"pipeline input {port.name}: only tool outputs list `formats`")
+        for param in self.inputs:
+            if param.formats:
+                raise ValueError(f"pipeline input {param.name}: only tool outputs list `formats`")
         for s in self.steps:
-            for port, src in s.inputs.items():
+            for param, src in s.inputs.items():
                 if isinstance(src, PipelineInput) and src.input not in declared:
-                    raise ValueError(f"step {s.name}.{port}: pipeline input {src.input!r} is not declared")
+                    raise ValueError(f"step {s.name}.{param}: pipeline input {src.input!r} is not declared")
                 if isinstance(src, Link) and src.step not in names:
-                    raise ValueError(f"step {s.name}.{port}: links to unknown step {src.step!r}")
+                    raise ValueError(f"step {s.name}.{param}: links to unknown step {src.step!r}")
         for out, link in self.outputs.items():
             if link.step not in names:
                 raise ValueError(f"pipeline output {out}: links to unknown step {link.step!r}")
@@ -765,5 +765,5 @@ class Pipeline(LegoBase):
             raise ValueError(f"steps form a cycle: {' -> '.join(err.args[1])}") from None
 
 
-Lego = Annotated[Union[ToolLego, DatatypeLego, DataLego, Pipeline], Field(discriminator="kind")]
-LEGOS = TypeAdapter(list[Lego])
+Entry = Annotated[Union[Tool, DataType, DataSource, Pipeline], Field(discriminator="kind")]
+ENTRIES = TypeAdapter(list[Entry])

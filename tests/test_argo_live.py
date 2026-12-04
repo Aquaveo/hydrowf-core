@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from hydrowf_core.adapters.argo import render
-from hydrowf_core.models import LEGOS
+from hydrowf_core.models import ENTRIES
 
 HOST = os.environ.get("HYDROWF_ARGO_HOST")
 pytestmark = pytest.mark.skipif(not HOST, reason="set HYDROWF_ARGO_HOST to run against an Argo server")
@@ -50,10 +50,10 @@ HELLO = yaml.safe_load("""
 def test_submit_status_outputs_on_a_real_server():
     from hydrowf_core.adapters.argo_runtime import ArgoRuntime     # needs the argo extra
 
-    legos = LEGOS.validate_python(HELLO)
+    entries = ENTRIES.validate_python(HELLO)
     runtime = ArgoRuntime(HOST, bucket=os.environ.get("HYDROWF_ARGO_BUCKET", "my-bucket"),
                           verify_ssl=not os.environ.get("HYDROWF_ARGO_INSECURE"))
-    name = runtime.submit(render(legos[-1], legos, {"text": "hello lego"}))
+    name = runtime.submit(render(entries[-1], entries, {"text": "hello entry"}))
 
     deadline = time.monotonic() + 300
     while not (status := runtime.status(name)).finished and time.monotonic() < deadline:
