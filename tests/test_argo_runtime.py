@@ -230,6 +230,15 @@ def test_a_run_deleted_while_it_runs_stays_visible_to_be_terminated():    # it k
     assert rt.service.terminated == [(NAME, NAME, "argo")]
 
 
+@pytest.mark.parametrize("shutdown", ["Terminate", "Stop"])
+def test_a_run_deleted_while_it_shuts_down_is_gone(shutdown):    # delete()'s terminate: the phase lags
+    wf = deleted_copy(while_run_is("Running"))
+    wf["status"]["phase"] = "Running"
+    rt = runtime({**wf, "spec": {"shutdown": shutdown}})
+    with pytest.raises(NotFound):
+        rt.status(NAME)
+
+
 def test_deleting_a_run_being_deleted_again_is_not_found():
     rt = runtime(deleted_copy())
     with pytest.raises(NotFound):
