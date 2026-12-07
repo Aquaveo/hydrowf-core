@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from hera.exceptions import InternalServerError
+from hera.exceptions import InternalServerError, NotFound
 from hera.workflows import models as m
 
 import pytest
@@ -200,6 +200,41 @@ def test_a_label_that_would_change_the_selector_is_refused(value):
 def test_list_items_carry_their_status():
     [run] = runtime(listed=[SUCCEEDED]).list()
     assert run == runtime().status(NAME)
+
+
+def deleted_copy(wf=SUCCEEDED):
+    """`wf` once deleted, while Argo holds it for its artifact-gc finalizer (it reads as Failed meanwhile)."""
+    wf = copy.deepcopy(wf)
+    wf["metadata"]["deletionTimestamp"] = "2026-12-07T22:32:37Z"
+    wf["status"]["phase"] = "Failed"
+    return wf
+
+
+@pytest.mark.parametrize("read", ["status", "outputs", "step_outputs"])
+def test_a_run_being_deleted_is_gone(read):
+    with pytest.raises(NotFound, match="being deleted"):
+        getattr(runtime(deleted_copy()), read)(NAME)
+
+
+def test_a_run_being_deleted_is_not_listed():
+    newer, older = older_and_newer()[1], SUCCEEDED
+    assert [r.name for r in runtime(listed=[deleted_copy(newer), older]).list()] == [NAME]
+
+
+def test_a_run_deleted_while_it_runs_stays_visible_to_be_terminated():    # it keeps running, steps and all
+    wf = deleted_copy(while_run_is("Running"))
+    wf["status"]["phase"] = "Running"
+    rt = runtime(wf)
+    assert rt.status(NAME).phase == "Running"
+    rt.delete(NAME)
+    assert rt.service.terminated == [(NAME, NAME, "argo")]
+
+
+def test_deleting_a_run_being_deleted_again_is_not_found():
+    rt = runtime(deleted_copy())
+    with pytest.raises(NotFound):
+        rt.delete(NAME)
+    assert rt.service.deleted == []
 
 
 def test_deleting_a_finished_run_only_deletes_it():      # Argo refuses to terminate a completed run

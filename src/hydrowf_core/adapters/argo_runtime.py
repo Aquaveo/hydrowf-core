@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from hera.exceptions import InternalServerError
+from hera.exceptions import InternalServerError, NotFound
 from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
@@ -96,7 +96,11 @@ class ArgoRuntime:
         return self.service.create_workflow(request, namespace=self.namespace).metadata.name
 
     def _get(self, name: str) -> m.Workflow:
-        return self.service.get_workflow(name=name, namespace=self.namespace)
+        """The workflow `name`; NotFound, as Argo's own, for one being deleted: see being_deleted()."""
+        workflow = self.service.get_workflow(name=name, namespace=self.namespace)
+        if being_deleted(workflow):
+            raise NotFound(f"workflow {name} is being deleted")
+        return workflow
 
     def status(self, name: str) -> RunStatus:
         return run_status(self._get(name))
@@ -113,7 +117,7 @@ class ArgoRuntime:
             selector = ["hydrowf/pipeline"]
         selector += [f"{key}={value}" for key, value in check_labels(labels or {}).items()]
         workflow_list = self.service.list_workflows(namespace=self.namespace, label_selector=",".join(selector))
-        runs = [run_status(workflow) for workflow in workflow_list.items or []]
+        runs = [run_status(workflow) for workflow in workflow_list.items or [] if not being_deleted(workflow)]
 
         runs.sort(key=lambda run: (run.created_at is not None, run.created_at), reverse=True)
         return runs
@@ -121,7 +125,8 @@ class ArgoRuntime:
     def delete(self, name: str) -> None:
         """Stop the workflow if it is still running, then delete it. Its pods go with it, and its
         artifacts too when render() wrote it: Argo deletes them afterwards, in a pod (artifactGC).
-        If that fails, the workflow stays, being deleted, until its artifact-gc finalizer is removed.
+        If that fails, the workflow stays, being deleted, until its artifact-gc finalizer is removed. A run
+        being deleted is gone already: NotFound, as for every read (being_deleted()).
 
         A run is terminated first because Argo collects artifacts only once a run has completed: a
         running workflow that is only deleted waits on its artifact-gc finalizer and keeps running,
@@ -391,6 +396,15 @@ def pipeline_of(labels: Mapping[str, str]) -> str:
     rendered before namespaces (no hydrowf/namespace label); "" without one."""
     name, namespace = labels.get("hydrowf/pipeline", ""), labels.get("hydrowf/namespace", "")
     return f"{namespace}/{name}" if namespace and name else name
+
+
+def being_deleted(wf: m.Workflow) -> bool:
+    """Whether `wf` was deleted and has ended: Argo keeps it, held by its artifact-gc finalizer, until its
+    artifacts are collected (seconds; for good if that fails: then only Argo shows it), reading as Failed. It is
+    gone: nothing of it is listed, read or run on. A run deleted while it runs (outside delete(), which
+    terminates first) keeps running, so it stays visible, for delete() to terminate."""
+    ended = wf.status is None or wf.status.phase in FINISHED
+    return wf.metadata.deletion_timestamp is not None and ended
 
 
 def run_status(wf: m.Workflow) -> RunStatus:
