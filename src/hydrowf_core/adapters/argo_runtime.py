@@ -399,12 +399,13 @@ def pipeline_of(labels: Mapping[str, str]) -> str:
 
 
 def being_deleted(wf: m.Workflow) -> bool:
-    """Whether `wf` was deleted and has ended: Argo keeps it, held by its artifact-gc finalizer, until its
-    artifacts are collected (seconds; for good if that fails: then only Argo shows it), reading as Failed. It is
-    gone: nothing of it is listed, read or run on. A run deleted while it runs (outside delete(), which
-    terminates first) keeps running, so it stays visible, for delete() to terminate."""
-    ended = wf.status is None or wf.status.phase in FINISHED
-    return wf.metadata.deletion_timestamp is not None and ended
+    """Whether `wf` was deleted and has ended, or is ending (delete()'s terminate, or a stop, sets spec.shutdown
+    at once; the phase follows within seconds): Argo keeps it, held by its artifact-gc finalizer, until its
+    artifacts are collected (seconds; for good if that fails: then only Argo shows it). It is gone: nothing of it
+    is listed, read or run on. A run deleted while it runs and not shut down (outside delete()) keeps running,
+    so it stays visible, for delete() to terminate."""
+    ending = wf.status is None or wf.status.phase in FINISHED or bool(wf.spec.shutdown)
+    return wf.metadata.deletion_timestamp is not None and ending
 
 
 def run_status(wf: m.Workflow) -> RunStatus:
