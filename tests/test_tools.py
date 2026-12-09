@@ -39,7 +39,10 @@ def values(tool, **given):
     ({**TOOL, "inputs": [param("f", "file", data="hydrowf/d", default="x")]}, "file parameter can't take a constant"),
     ({**TOOL, "inputs": [param("n", "int", default="6")]}, "'6' is not a int"),
     ({**TOOL, "inputs": [param("s", "enum", symbols=["a"], default="b")]}, "'b' is not one of"),
-    ({**TOOL, "inputs": [param("n", "int", pattern=r"\d+")]}, "only string parameters have a `pattern`"),
+    ({**TOOL, "inputs": [param("n", "int", pattern=r"\d+")]},
+     "only string, file, directory and dataset parameters have a `pattern`"),
+    ({**TOOL, "inputs": [param("f", "file", data="hydrowf/d", pattern="(?=x).+")]},
+     r"the only \(\? group is \(\?:\.\.\.\)"),
     ({**TOOL, "inputs": [param("s", pattern="(")]}, r"pattern '\(' is not one pydantic's regex engine takes"),
     ({**TOOL, "inputs": [param("s", pattern="a(?=b)")]}, r"the only \(\? group is \(\?:"),  # lookahead
     ({**TOOL, "inputs": [param("s", pattern="(?i)gage")]}, r"the only \(\? group is \(\?:"),  # inline flag
@@ -109,3 +112,21 @@ def test_a_pattern_matches_whole_values_even_with_alternatives():
 def test_an_escaped_parenthesis_before_a_question_mark_is_a_literal():
     [tool] = ENTRIES.validate_python([{**TOOL, "inputs": [param("s", pattern=r"\(?x")]}])   # an optional "(", then x
     assert value_problem("string", [], "(x", tool.inputs[0].pattern) is None
+
+
+def test_a_file_parameter_may_carry_a_pattern():
+    tool = Tool.model_validate({**TOOL, "inputs": [param("f", "file", data="hydrowf/d", pattern=r".+\.gpkg")]})
+    assert tool.inputs[0].pattern == r".+\.gpkg"
+
+
+def test_a_datatypes_pattern_follows_the_registry_rules():
+    datatype = {"kind": "datatype", "id": "hydrowf/d", "version": "1.0.0", "title": "d",
+                "storage": {"driver": "stac", "format": "other"}}
+    assert ENTRIES.validate_python([{**datatype, "pattern": r".+\.gpkg"}])[0].pattern == r".+\.gpkg"
+    with pytest.raises(ValidationError, match=r"datatype hydrowf/d: pattern '\(\?=x\)': the only \(\? group"):
+        ENTRIES.validate_python([{**datatype, "pattern": "(?=x)"}])
+
+
+def test_an_output_has_no_pattern():
+    with pytest.raises(ValidationError, match="output o: only inputs have a `pattern`"):
+        Tool.model_validate({**TOOL, "outputs": [param("o", "file", data="hydrowf/d", path="o", pattern=".+")]})

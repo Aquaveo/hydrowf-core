@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources
+from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources, step_keys
 from hydrowf_core.models import ENTRIES, DataType, Pipeline, Tool
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -134,7 +134,7 @@ def test_a_tool_params_pattern_holds_for_values_from_the_pipeline():
                                                if p.name == "feature" else p for p in x.inputs]})
                if x.id == "hydrowf/ngiab-preprocess" else x for x in ENTRY_LIST]
     render(PIPELINES["hydrowf/ngiab-simulation"], entries, INPUTS, ENTRYPOINTS.get)   # gage-01031510
-    with pytest.raises(BadInputs, match=r"input feature \(step preprocess.feature\): 'cat-5173' does not match"):
+    with pytest.raises(BadInputs, match=r"input feature: 'cat-5173' does not match"):
         render(PIPELINES["hydrowf/ngiab-simulation"], entries, {**INPUTS, "feature": "cat-5173"}, ENTRYPOINTS.get)
 
 
@@ -174,6 +174,58 @@ def test_an_input_must_match_its_params_pattern():
                 "\u0662\u0660\u0661\u0667-\u0661\u0660-\u0660\u0661"):     # Arabic-Indic digits: \d is ASCII
         with pytest.raises(BadInputs, match="input start_date: .* does not match"):
             render(pipeline, ENTRY_LIST, {**INPUTS, "start_date": bad}, ENTRYPOINTS.get)
+
+
+GRAPH = "s3://hydrowf/inputs/hydrofabric/v2.2/conus_igraph_network.gpickle"
+
+
+def with_datatype_pattern(datatype_id, pattern, version="1.1.0", entries=ENTRY_LIST):
+    """The entries plus a newer version of a datatype that carries `pattern`."""
+    old = next(x for x in entries if isinstance(x, DataType) and x.id == datatype_id)
+    return [*entries, old.model_copy(update={"version": version, "pattern": pattern})]
+
+
+def test_a_file_input_must_match_its_datatypes_pattern():
+    entries = with_datatype_pattern("hydrowf/hydrofabric-gpkg", r".+\.gpkg")
+    pipeline = PIPELINES["hydrowf/ngiab-simulation"]
+    render(pipeline, entries, INPUTS, ENTRYPOINTS.get)                        # conus_nextgen.gpkg
+    with pytest.raises(BadInputs, match=r"input hydrofabric: '.*conus_igraph_network.gpickle' does not match"):
+        render(pipeline, entries, {**INPUTS, "hydrofabric": GRAPH}, ENTRYPOINTS.get)
+    with pytest.raises(BadInputs, match="input hydrofabric: "):               # memo keys refuse what render does
+        step_keys(pipeline, entries, {**INPUTS, "hydrofabric": GRAPH})
+
+
+def test_the_latest_datatype_versions_pattern_is_the_one_checked():
+    entries = with_datatype_pattern("hydrowf/hydrofabric-gpkg", r".+\.gpkg", version="1.1.0")
+    entries = with_datatype_pattern("hydrowf/hydrofabric-gpkg", r".+\.sqlite", version="1.2.0", entries=entries)
+    render(PIPELINES["hydrowf/ngiab-simulation"], entries,                     # 1.2.0's, not 1.1.0's
+           {**INPUTS, "hydrofabric": "s3://hydrowf/inputs/conus.sqlite"}, ENTRYPOINTS.get)
+
+
+def test_a_file_input_must_match_the_pattern_of_the_tool_param_it_feeds():
+    entries = [x.model_copy(update={"inputs": [p.model_copy(update={"pattern": r".+/v2\.2/.+"})
+                                               if p.name == "hydrofabric" else p for p in x.inputs]})
+               if x.id == "hydrowf/ngiab-preprocess" else x for x in ENTRY_LIST]
+    render(PIPELINES["hydrowf/ngiab-simulation"], entries, INPUTS, ENTRYPOINTS.get)
+    with pytest.raises(BadInputs, match="input hydrofabric: .* does not match .+/v2"):
+        render(PIPELINES["hydrowf/ngiab-simulation"], entries,
+               {**INPUTS, "hydrofabric": "s3://hydrowf/inputs/v2.1/conus_nextgen.gpkg"}, ENTRYPOINTS.get)
+
+
+def test_a_file_input_must_match_its_own_pattern_and_may_be_left_out():
+    pipeline = with_pattern("hydrofabric_graph", r".+\.gpickle")
+    render(pipeline, ENTRY_LIST, INPUTS, ENTRYPOINTS.get)                     # optional, unset: nothing to check
+    render(pipeline, ENTRY_LIST, {**INPUTS, "hydrofabric_graph": GRAPH}, ENTRYPOINTS.get)
+    with pytest.raises(BadInputs, match="input hydrofabric_graph: .* does not match"):
+        render(pipeline, ENTRY_LIST, {**INPUTS, "hydrofabric_graph": INPUTS["hydrofabric"]}, ENTRYPOINTS.get)
+
+
+def test_a_string_input_breaking_a_fed_params_pattern_has_no_memo_keys_either():
+    entries = [x.model_copy(update={"inputs": [p.model_copy(update={"pattern": "gage-[0-9]+"})
+                                               if p.name == "feature" else p for p in x.inputs]})
+               if x.id == "hydrowf/ngiab-preprocess" else x for x in ENTRY_LIST]
+    with pytest.raises(BadInputs, match="input feature: 'cat-5173' does not match"):
+        step_keys(PIPELINES["hydrowf/ngiab-simulation"], entries, {**INPUTS, "feature": "cat-5173"})
 
 
 def test_caller_labels_join_renders_own():
