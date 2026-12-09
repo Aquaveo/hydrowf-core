@@ -318,8 +318,9 @@ class DataType(EntryBase):
     sources (DataSource.type) and the outputs of runs."""
     kind: Literal["datatype"] = "datatype"
     storage: Storage
-    # a regex a pipeline input's value must match when it, or a tool parameter it feeds, carries this datatype:
-    # the whole s3:// URL ('.+\\.gpkg'). Data sources and step links aren't checked.
+    # a regex a pipeline input's value must match when it, or a tool parameter it feeds, carries this datatype
+    # (the whole s3:// URL), and a data source of this version must match (its url, or its location key, which has
+    # no bucket): say how the path ends, '.+\\.gpkg'. Step links aren't checked.
     # Parameters name a datatype by id, so its newest version's pattern is the one checked (datatype_patterns)
     pattern: str | None = None
 

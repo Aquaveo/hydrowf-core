@@ -19,16 +19,20 @@ this package knows a domain (ngen, FIM, …): that knowledge belongs in entry de
 
 An entry declares what a valid value looks like, so a wrong value given to a pipeline input is refused when a run
 is submitted (render's `BadInputs`: the OGC API answers 400, nothing runs) and clients can check before sending (the
-OGC process description's `pattern` / `allOf`). Patterns guard the values a caller types; a registered data source
-given to a step and a step's output linked to the next step are not checked against them.
+OGC process description's `pattern` / `allOf`). A data source is checked against its datatype's pattern when it is
+published (and again when a step reads it); a step's output linked to the next step is not checked.
 
 - `pattern` on a parameter: a regex the whole value must match. On `string` parameters it's the value; on `file`,
   `directory` and `dataset` parameters it's the whole `s3://` URL. Only inputs take one.
-- `pattern` on a datatype: a value given for any parameter that carries it (`data: <datatype id>`) must match it, in
-  every tool and pipeline, without repeating it. A parameter names a datatype by id, so the latest version's pattern applies:
-  adding one is publishing a new datatype version.
+- `pattern` on a datatype: a pipeline input's value, for any parameter that carries it (`data: <datatype id>`), must
+  match it, in every tool and pipeline, without repeating it. A parameter names a datatype by id, so the latest
+  version's pattern applies: adding one is publishing a new datatype version.
 - A pipeline input must match its own pattern, the patterns of the tool parameters it feeds, and the datatypes of
   all of those.
+- A data source must match the pattern of the datatype version it names (`type: {id, version}`): its `url`, or its
+  `location` key, which has no bucket. Write datatype patterns that say how the path ends (`.+\.gpkg`), so both
+  fit; a folder's key ends in `/`. Data published against an older version keeps that version's rules. A
+  parameter's own `pattern` doesn't apply to a data source, and iceberg data (tables) has no path to match.
 
 ```yaml
 - kind: datatype

@@ -389,8 +389,37 @@ def test_no_workflow_is_named_after_a_hosted_prefix(name):
         render(pipeline_of(entries), entries, {}, name=name)
 
 
-def test_a_data_source_given_to_a_step_is_not_pattern_checked():
-    """Patterns guard pipeline inputs (a caller's text); a registered data source is typed when it is published."""
-    entries = [x.model_copy(update={"pattern": "never-matches"}) if x.id == ns("gpkg") else x
-               for x in registry("file", "conus-gpkg")]
+def with_type_pattern(entries, type_id, pattern):
+    """`entries` with the pinned (1.0.0) version of datatype `type_id` carrying `pattern`."""
+    return [x.model_copy(update={"pattern": pattern}) if x.id == ns(type_id) and x.version == "1.0.0" else x
+            for x in entries]
+
+
+def test_a_hosted_data_source_matches_its_datatypes_pattern_by_its_key():
+    entries = with_type_pattern(registry("file", "conus-gpkg"), "gpkg", r".+\.gpkg")    # conus_nextgen.gpkg
+    assert check(entries) == []
     render(pipeline_of(entries), entries, {})
+    wrong = with_type_pattern(registry("file", "conus-gpkg"), "gpkg", r".+\.gpickle")
+    [problem] = [p for p in check(wrong) if p.startswith("data hydrowf/conus-gpkg@2.2.0")]   # and its readers'
+    assert f"its location '{LOCATION}' does not match .+\\.gpickle, hydrowf/gpkg@1.0.0's pattern" in problem
+    with pytest.raises(UnsupportedForArgo, match="does not match"):            # a step can't read it either
+        render(pipeline_of(wrong), wrong, {})
+
+
+def test_an_external_data_source_matches_its_datatypes_pattern_by_its_url():
+    external = registry("dataset", "nwm-retro", network=True)      # read from the internet: the tool says so
+    assert check(with_type_pattern(external, "nwm-zarr", r"https://.+\.zarr")) == []
+    [problem] = [p for p in check(with_type_pattern(external, "nwm-zarr", r".+\.nc")) if p.startswith("data ")]
+    assert f"its url '{URL}' does not match" in problem
+
+
+def test_iceberg_data_has_no_path_to_match():
+    assert check(with_type_pattern(registry("dataset", "hf-tables"), "hf", "never-matches")) == []
+
+
+def test_data_keeps_the_rules_of_the_datatype_version_it_names():
+    """A newer datatype version's pattern doesn't reach data published against an older one (data never changes)."""
+    entries = registry("file", "conus-gpkg")
+    gpkg = next(x for x in entries if x.id == ns("gpkg"))
+    newer = [*entries, gpkg.model_copy(update={"version": "1.1.0", "pattern": r".+\.gpickle"})]
+    assert check(newer) == []
