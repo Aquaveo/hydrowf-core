@@ -3,7 +3,8 @@
 The models validate each entry on its own. What needs other entries is here:
 - a tool's file/directory/dataset parameter names a datatype that exists
 - a data source's `type` is a registered datatype, and its place matches that datatype's driver: a
-  `location` for stac, a `url` for external, `tables` (the same tables) for iceberg
+  `location` for stac, a `url` for external, `tables` (the same tables) for iceberg; that `url` or `location`
+  matches the pattern of the datatype version it names
 - a pipeline step's tool exists (at the pinned version) and is a tool
 - every step input is a parameter of that tool; every required parameter is given
 - each source fits its parameter: same kind (scalar type, file, directory, dataset) and same datatype
@@ -55,8 +56,10 @@ PLACE = {"stac": "location", "external": "url", "iceberg": "tables"}     # drive
 
 
 def data_problem(data: DataSource, by_key: dict[tuple[str, str], Entry]) -> str | None:
-    """Why `data` doesn't fit its datatype: the datatype isn't registered, or the place isn't the one its
-    driver reads (a `location` for stac, a `url` for external, the same `tables` for iceberg)."""
+    """Why `data` doesn't fit its datatype: the datatype isn't registered, the place isn't the one its
+    driver reads (a `location` for stac, a `url` for external, the same `tables` for iceberg), or that place
+    doesn't match the pattern of the datatype version it names (its `url`, or its `location` key: the bucket
+    isn't part of it, so a datatype's pattern says how the path ends)."""
     datatype = by_key.get(data.type.key())
     if not isinstance(datatype, DataType):
         return f"type {data.type.id}@{data.type.version} is not a registered datatype"
@@ -70,6 +73,9 @@ def data_problem(data: DataSource, by_key: dict[tuple[str, str], Entry]) -> str 
     if isinstance(datatype.storage, IcebergStorage) and set(data.tables) != set(datatype.storage.tables):
         return (f"its tables {sorted(data.tables)} are not {datatype.id}'s "
                 f"{sorted(datatype.storage.tables)}")
+    place = data.url or data.location                # tables: no one path to match
+    if datatype.pattern and place and (problem := value_problem("string", [], place, datatype.pattern)):
+        return f"its {PLACE[driver]} {problem}, {datatype.id}@{datatype.version}'s pattern"
     return None
 
 
