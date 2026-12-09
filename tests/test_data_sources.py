@@ -387,3 +387,10 @@ def test_no_workflow_is_named_after_a_hosted_prefix(name):
     entries = registry("file", "conus-gpkg")
     with pytest.raises(ValueError, match=f"can't be named '{name}'"):
         render(pipeline_of(entries), entries, {}, name=name)
+
+
+def test_a_data_source_given_to_a_step_is_not_pattern_checked():
+    """Patterns guard pipeline inputs (a caller's text); a registered data source is typed when it is published."""
+    entries = [x.model_copy(update={"pattern": "never-matches"}) if x.id == ns("gpkg") else x
+               for x in registry("file", "conus-gpkg")]
+    render(pipeline_of(entries), entries, {})

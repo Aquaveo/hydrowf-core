@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Iterable, Mapping
 from enum import Enum
 from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
@@ -317,6 +318,16 @@ class DataType(EntryBase):
     sources (DataSource.type) and the outputs of runs."""
     kind: Literal["datatype"] = "datatype"
     storage: Storage
+    # a regex a pipeline input's value must match when it, or a tool parameter it feeds, carries this datatype:
+    # the whole s3:// URL ('.+\\.gpkg'). Data sources and step links aren't checked.
+    # Parameters name a datatype by id, so its newest version's pattern is the one checked (datatype_patterns)
+    pattern: str | None = None
+
+    @model_validator(mode="after")
+    def check_pattern(self) -> DataType:
+        if self.pattern is not None and (problem := pattern_problem(self.pattern)):
+            raise ValueError(f"datatype {self.id}: {problem}")
+        return self
 
 
 class Extent(Strict):
@@ -425,6 +436,19 @@ def whole_match(pattern: str) -> TypeAdapter:
 OTHER_GROUP = re.compile(r"(?<!\\)\(\?(?!:)")   # (?P<n>, (?i), (?=: everything but (?:
 
 
+def pattern_problem(pattern: str) -> str | None:
+    """Why `pattern` can't be a registry pattern, or None: it is also the OGC schema's pattern, so the only (? group
+    is (?:...), and pydantic's regex engine (Rust) must take it (no lookarounds, backreferences or \\Z)."""
+    if OTHER_GROUP.search(pattern):
+        return f"pattern {pattern!r}: the only (? group is (?:...), as JSON Schema clients read it"
+    try:
+        TypeAdapter(Annotated[str, Field(pattern=pattern)])   # alone: a)|(b would hide in the anchors
+        whole_match(pattern)
+    except SchemaError as err:
+        return f"pattern {pattern!r} is not one pydantic's regex engine takes: {str(err).splitlines()[-1].strip()}"
+    return None
+
+
 def anchored(pattern: str) -> str:
     return f"^(?:{pattern})$"
 
@@ -501,9 +525,8 @@ class Parameter(Strict):
     # from {<name>_format}.
     formats: Annotated[list[EntryId], Field(max_length=32)] = []
     symbols: list[str] = []               # enum only
-    # string only: a regex the whole (ASCII) value must match, run by pydantic on Rust's regex engine.
-    # It is also the OGC schema's pattern, so the only (? group is (?:...); Rust refuses lookarounds,
-    # backreferences and \Z
+    # string, file, directory, dataset: a regex the whole (ASCII) value must match (for file/directory/dataset,
+    # the whole s3:// URL: '.+\\.gpkg'), run by pydantic on Rust's regex engine (pattern_problem)
     pattern: str | None = None
     optional: bool = False
     default: Scalar | None = None         # scalars: used when a step leaves the input unconnected
@@ -539,17 +562,11 @@ class Parameter(Strict):
         if self.path is not None and self.type not in ("file", "directory"):
             raise ValueError(f"parameter {self.name}: only file/directory parameters have a `path`")
         if self.pattern is not None:
-            if self.type != "string":
-                raise ValueError(f"parameter {self.name}: only string parameters have a `pattern`")
-            if OTHER_GROUP.search(self.pattern):
-                raise ValueError(f"parameter {self.name}: pattern {self.pattern!r}: the only (? group is (?:...), "
-                                 "as JSON Schema clients read it")
-            try:
-                TypeAdapter(Annotated[str, Field(pattern=self.pattern)])   # alone: a)|(b would hide in the anchors
-                whole_match(self.pattern)
-            except SchemaError as err:
-                raise ValueError(f"parameter {self.name}: pattern {self.pattern!r} is not one pydantic's "
-                                 f"regex engine takes: {str(err).splitlines()[-1].strip()}") from err
+            if self.type not in ("string", *DATA_TYPES):
+                raise ValueError(f"parameter {self.name}: only string, file, directory and dataset parameters "
+                                 "have a `pattern`")
+            if problem := pattern_problem(self.pattern):
+                raise ValueError(f"parameter {self.name}: {problem}")
         if self.default is not None:
             problem = value_problem(self.type, self.symbols, self.default, self.pattern)
             if problem:
@@ -594,6 +611,9 @@ class Tool(EntryBase):
         for name in RUNTIME_NAMES:
             if name in inputs:
                 raise ValueError(f"input {name!r}: the name is reserved for the runtime")
+        for param in self.outputs:
+            if param.pattern is not None:          # a value is checked when it's given: an output never is
+                raise ValueError(f"output {param.name}: only inputs have a `pattern`")
         for param in self.inputs:
             if param.formats:
                 raise ValueError(f"input {param.name}: only outputs list `formats`; an input takes one `data`")
@@ -709,6 +729,42 @@ class Step(Strict):
 def format_name(output: str) -> str:
     """The placeholder (and argv value) that tells a tool which format to write to `output`."""
     return f"{output}_format"
+
+
+def latest_datatypes(entries: Iterable[Entry]) -> dict[str, DataType]:
+    """Datatype id -> its latest version (by SemVer): the one render uses for archive, records and patterns."""
+    latest: dict[str, DataType] = {}
+    for entry in entries:
+        if isinstance(entry, DataType) and (entry.id not in latest or
+                                            semver(entry.version) > semver(latest[entry.id].version)):
+            latest[entry.id] = entry
+    return latest
+
+
+def datatype_patterns(entries: Iterable[Entry]) -> dict[str, str]:
+    """{datatype id: pattern} from each datatype's latest version (a parameter names its datatype by id)."""
+    return {i: d.pattern for i, d in latest_datatypes(entries).items() if d.pattern}
+
+
+def input_patterns(pipeline: Pipeline, param: Parameter, tools: Mapping[tuple[str, str], Tool],
+                   patterns_of: Mapping[str, str]) -> list[str]:
+    """Every pattern a value of pipeline input `param` must match, without repeats: its own and its datatype's,
+    then those of each tool parameter it feeds and their datatypes' (`patterns_of`: datatype_patterns)."""
+    found: list[str] = []
+
+    def add(p: Parameter) -> None:
+        for pattern in (p.pattern, *(patterns_of.get(d) for d in p.choices)):
+            if pattern and pattern not in found:
+                found.append(pattern)
+    add(param)
+    for step in pipeline.steps:
+        tool = tools.get(step.tool.key())
+        for name, src in step.inputs.items():
+            if isinstance(src, PipelineInput) and src.input == param.name and tool is not None:
+                fed = next((p for p in tool.inputs if p.name == name), None)
+                if fed is not None:
+                    add(fed)
+    return found
 
 
 def semver(version: str) -> tuple[int, ...]:

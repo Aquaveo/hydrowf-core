@@ -68,6 +68,21 @@ def test_a_pipeline_input_publishes_the_pattern_of_the_tool_param_it_feeds():
     assert schema == {"type": "string", "pattern": "^(?:gage-[0-9]+)$"}
 
 
+def test_a_file_input_publishes_its_datatypes_pattern_beside_the_s3_one():
+    gpkg = next(x for x in ENTRY_LIST if x.id == "hydrowf/hydrofabric-gpkg")
+    entries = [*ENTRY_LIST, gpkg.model_copy(update={"version": "1.1.0", "pattern": r".+\.gpkg"})]
+    schema = process_description(PIPELINES["hydrowf/ngiab-simulation"], entries)["inputs"]["hydrofabric"]["schema"]
+    assert schema == {**S3, "allOf": [{"pattern": r"^(?:.+\.gpkg)$"}]}
+
+
+def test_a_pattern_on_both_a_file_param_and_its_datatype_is_published_once():
+    gpkg = next(x for x in ENTRY_LIST if x.id == "hydrowf/hydrofabric-gpkg")
+    entries = with_tool_pattern("hydrowf/ngiab-preprocess", "hydrofabric", r".+\.gpkg",
+                                [*ENTRY_LIST, gpkg.model_copy(update={"version": "1.1.0", "pattern": r".+\.gpkg"})])
+    schema = process_description(PIPELINES["hydrowf/ngiab-simulation"], entries)["inputs"]["hydrofabric"]["schema"]
+    assert schema["allOf"] == [{"pattern": r"^(?:.+\.gpkg)$"}]
+
+
 def test_a_value_bound_by_two_patterns_publishes_both():
     entries = with_tool_pattern("hydrowf/ngiab-preprocess", "feature", "gage-[0-9]+")
     pipeline = PIPELINES["hydrowf/ngiab-simulation"]

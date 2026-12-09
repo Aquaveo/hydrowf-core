@@ -15,6 +15,39 @@ Entry definitions themselves (tools, pipelines, datasets) live in
 registry store) in [hydrowf-platform](https://github.com/Aquaveo/hydrowf-platform). Nothing in
 this package knows a domain (ngen, FIM, …): that knowledge belongs in entry definitions.
 
+## Validating inputs
+
+An entry declares what a valid value looks like, so a wrong value given to a pipeline input is refused when a run
+is submitted (render's `BadInputs`: the OGC API answers 400, nothing runs) and clients can check before sending (the
+OGC process description's `pattern` / `allOf`). Patterns guard the values a caller types; a registered data source
+given to a step and a step's output linked to the next step are not checked against them.
+
+- `pattern` on a parameter: a regex the whole value must match. On `string` parameters it's the value; on `file`,
+  `directory` and `dataset` parameters it's the whole `s3://` URL. Only inputs take one.
+- `pattern` on a datatype: a value given for any parameter that carries it (`data: <datatype id>`) must match it, in
+  every tool and pipeline, without repeating it. A parameter names a datatype by id, so the latest version's pattern applies:
+  adding one is publishing a new datatype version.
+- A pipeline input must match its own pattern, the patterns of the tool parameters it feeds, and the datatypes of
+  all of those.
+
+```yaml
+- kind: datatype
+  id: hydrowf/hydrofabric-gpkg
+  version: 1.1.0
+  title: Hydrofabric as a GeoPackage (ngen layout)
+  storage: {driver: stac, format: other}
+  pattern: '.+\.gpkg'            # s3://my-bucket/hydrofabric/v2.2/conus_nextgen.gpkg
+
+- kind: tool
+  ...
+  inputs:
+    - {name: feature, type: string, pattern: '(gage|cat|wb)-[0-9A-Za-z]+|[0-9]+'}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}   # .gpkg, from its datatype
+```
+
+Patterns run on pydantic's regex engine (Rust) and are also JSON Schema patterns: no lookarounds or
+backreferences, and the only `(?` group is `(?:...)`. The registry refuses one that breaks these rules.
+
 ## Develop
 
 ```sh

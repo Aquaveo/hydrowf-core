@@ -61,11 +61,12 @@ from dataclasses import dataclass, field
 
 from pydantic import TypeAdapter, ValidationError
 
-from hydrowf_core.models.entries import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX, DataInput,
-                                         DataSource, DataType, Entry, EntryRef, ExternalStorage, JobName, Link,
-                                         Parameter, Pipeline, PipelineInput, Scalar, StacStorage, Step, Tool, Value,
-                                         chosen_format, fill, format_name, k8s_name, name_of, namespace_of,
-                                         plain_key_parts, semver, value_problem)
+from hydrowf_core.models.entries import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
+                                         DataInput, DataSource, DataType, Entry, EntryRef, ExternalStorage, JobName,
+                                         Link, Parameter, Pipeline, PipelineInput, Scalar, StacStorage, Step, Tool,
+                                         Value, chosen_format, datatype_patterns, fill, format_name, input_patterns,
+                                         k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
+                                         value_problem)
 from hydrowf_core.registry.validate import data_input_problem
 
 FILE_TYPES = ("file", "directory")
@@ -218,6 +219,20 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, Scalar]) -> dict[st
     return values
 
 
+def check_input_patterns(pipeline: Pipeline, values: Mapping[str, Scalar | None],
+                         tools: Mapping[tuple[str, str], Tool], patterns_of: Mapping[str, str]) -> None:
+    """BadInputs when a pipeline input's value (a string, or a file, directory or dataset input's s3:// URL) doesn't
+    match a pattern it must (input_patterns: its own, the tool parameters' it feeds, their datatypes'). Values from
+    data sources and step links aren't pipeline inputs: not checked here."""
+    for param in pipeline.inputs:
+        value = values.get(param.name)
+        if not isinstance(value, str):          # unset; only strings and s3:// URLs carry patterns
+            continue
+        for pattern in input_patterns(pipeline, param, tools, patterns_of):
+            if problem := value_problem("string", [], value, pattern):
+                raise BadInputs(f"input {param.name}: {problem}")
+
+
 def data_input(step: Step, tool: Tool, param: Parameter, src: DataInput,
                data: Mapping[tuple[str, str], DataSource | DataType], reader: Reader | None = None
                ) -> tuple[str | None, dict | None, str | None]:
@@ -311,10 +326,7 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, Scalar | None],
                                          "dataset input, not a constant")
             value = src.value
         elif isinstance(src, PipelineInput):
-            value = values[src.input]
-            if value is not None and param.pattern is not None and (
-                    problem := value_problem(param.type, param.symbols, value, param.pattern)):
-                raise BadInputs(f"input {src.input} (step {step.name}.{param.name}): {problem}")
+            value = values[src.input]                # its patterns: check_input_patterns
         else:
             value = param.default
         if param.type == "dataset" and isinstance(src, PipelineInput):
@@ -348,16 +360,6 @@ def resources(tool: Tool) -> dict:
     # a step may use idle cores, and when cores are short Kubernetes shares them by request, so a
     # busy step slows the others down to their requested cores at worst, never below.
     return {"requests": requests, "limits": {"memory": requests["memory"]}}
-
-
-def latest_datatypes(entries: Iterable[Entry]) -> dict[str, DataType]:
-    """Datatype id -> its latest version (by SemVer): the one render uses for archive and records."""
-    latest: dict[str, DataType] = {}
-    for entry in entries:
-        if isinstance(entry, DataType) and (entry.id not in latest or
-                                            semver(entry.version) > semver(latest[entry.id].version)):
-            latest[entry.id] = entry
-    return latest
 
 
 def output_archives(entries: Iterable[Entry]) -> dict[str, str]:
@@ -610,6 +612,7 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     latest = latest_datatypes(entries)
     values = pipeline_values(pipeline, inputs)
+    check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
     steps = {s.name: s for s in pipeline.steps}
     keys: dict[str, str] = {}
     for name in pipeline.order():
@@ -783,6 +786,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Sc
     archives = output_archives(entries)
     data = {(x.id, x.version): x for x in entries if isinstance(x, (DataSource, DataType))}
     values = pipeline_values(pipeline, inputs)
+    check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
     steps = {s.name: s for s in pipeline.steps}
     hits = {step: dict(outputs) for step, outputs in (hits or {}).items()}
     plan = reuse_plan(pipeline, tools, data, list(keep), dict(memo_keys or {}), hits) if hits else None

@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from hydrowf_core.models.entries import (DataType, Entry, Pipeline, PipelineInput, Parameter, Tool, anchored,
-                                         chosen_format, ogc_id)
+from hydrowf_core.models.entries import (DataType, Entry, Parameter, Pipeline, Tool, anchored, chosen_format,
+                                         datatype_patterns, input_patterns, ogc_id)
 
 S3_URI = r"^s3://[^/]+/.+"
 JSON_TYPES = {"string": "string", "int": "integer", "float": "number", "boolean": "boolean"}
@@ -50,20 +50,6 @@ def describe(param: Parameter, data_titles: dict[str, str], data: str | None = N
     return " ".join(parts)
 
 
-def patterns(param: Parameter, pipeline: Pipeline, tools: dict) -> list[str]:
-    """Every pattern a value of pipeline input `param` must match: its own, then those of the tool parameters
-    it feeds (render enforces both)."""
-    found = [param.pattern] if param.pattern else []
-    for step in pipeline.steps:
-        tool = tools.get(step.tool.key())
-        for name, src in step.inputs.items():
-            if isinstance(src, PipelineInput) and src.input == param.name and tool is not None:
-                fed = next((p for p in tool.inputs if p.name == name), None)
-                if fed is not None and fed.pattern and fed.pattern not in found:
-                    found.append(fed.pattern)
-    return found
-
-
 def process_description(pipeline: Pipeline, entries: Iterable[Entry]) -> dict:
     """The OGC process description of `pipeline`.
 
@@ -73,20 +59,24 @@ def process_description(pipeline: Pipeline, entries: Iterable[Entry]) -> dict:
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     data_titles = {x.id: x.title for x in entries if isinstance(x, DataType)}
+    patterns_of = datatype_patterns(entries)
     steps = {s.name: s for s in pipeline.steps}
 
     inputs = {}
     for param in pipeline.inputs:
         schema = param_schema(param)
-        if param.type == "string":             # file parameters keep param_schema's s3:// pattern
+        found = input_patterns(pipeline, param, tools, patterns_of)   # render enforces every one
+        if param.type == "string":
             schema.pop("pattern", None)
-            match patterns(param, pipeline, tools):
+            match found:
                 case []:
                     pass
                 case [one]:
                     schema["pattern"] = anchored(one)
                 case several:                 # a value fed to two tools must fit both
                     schema["allOf"] = [{"pattern": anchored(p)} for p in several]
+        elif found:                            # file/directory/dataset: the s3:// pattern stays, theirs beside it
+            schema["allOf"] = [{"pattern": anchored(p)} for p in found]
         inputs[param.name] = {
             "title": param.name,
             "description": describe(param, data_titles),
