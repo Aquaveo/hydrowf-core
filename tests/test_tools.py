@@ -32,7 +32,7 @@ def values(tool, **given):
     ({**TOOL, "inputs": [param("x"), param("x")]}, "input names must be unique"),
     ({**TOOL, "inputs": [param("cpu", "int")]}, "reserved for the runtime"),
     ({**TOOL, "outputs": [param("o", "directory", data="hydrowf/d")]}, "a directory output needs a `path`"),
-    ({**TOOL, "inputs": [param("s", path="x")]}, "only file/directory parameters have a `path`"),
+    ({**TOOL, "inputs": [param("s", path="x")]}, "only file/directory/config parameters have a `path`"),
     ({**TOOL, "inputs": [param("f", "file", data="hydrowf/d", path="/etc/passwd")]}, "must be a relative path"),
     ({**TOOL, "files": {"a/../../x": ""}}, "'..' is not allowed"),
     ({**TOOL, "workdir": "work"}, "must be an absolute path"),
