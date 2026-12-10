@@ -30,7 +30,8 @@ its argument list filled in (Tool.argv). File and directory parameters become Ar
   caller's service puts the configs the caller may use in `entries`). It is written at the parameter's path
   (default inputs/<name>.json, or .yaml) as JSON, every brace inside a string escaped (config_file): Argo
   evaluates {{...}} anywhere in a workflow, raw artifacts included, {{=...}} as an expression. A step's memo key
-  holds the sha256 of each config's value.
+  holds the sha256 of each config's value, and hydrowf/configs records which ones the run used (<step>/<param> ->
+  id@version).
 - an output is stored as files (archive: none), unless its datatype's storage says archive: tgz, in
   which case Argo packs it into one .tgz (its default), <output>.tgz. Files get an explicit key under
   the output's folder: a directory's ends in "/", because Argo's artifact GC deletes the files under a key
@@ -963,6 +964,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
                                  "(render's name): the reading step's argument and read keys name its key")
     linked: dict[tuple[str, str], str] = {}         # (step, output) -> its key, for the steps that read it
     written = 0                                     # bytes of config files, all steps
+    used_configs: dict[str, str] = {}               # "<step>/<param>" -> the config's id@version
     for step_name in pipeline.order():
         if step_name in skipped:                    # reused, or only reused steps read it: not run
             continue
@@ -996,6 +998,10 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         deps = sorted({src.step for src in step.inputs.values() if isinstance(src, Link)})
         if deps:
             task["dependencies"] = deps
+        for param in tool.inputs:
+            if param.type == "config" and (config := step_config(step_name, param, step.inputs.get(param.name),
+                                                                 configs, chosen)):
+                used_configs[f"{step_name}/{param.name}"] = f"{config.id}@{config.version}"
         step_written = sum(len(src["raw"]["data"].encode()) for src in artifacts.values() if "raw" in src)
         if step_written and (size := env_size(template)) > MAX_STEP_TEMPLATE:     # its files and config included
             raise UnsupportedForArgo(f"step {step_name}: with its config files, the step comes to {size} bytes as "
@@ -1027,6 +1033,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
                 "hydrowf/keep": json.dumps(sorted(f"{s}/{o}" for (s, o), g in gc.items() if g == "Never")),
                 **({"hydrowf/reads": json.dumps(reads)} if reads else {}),   # step -> keys it reads in place
                 **({"hydrowf/step-keys": json.dumps(dict(memo_keys))} if memo_keys else {}),   # step -> memo key
+                **({"hydrowf/configs": json.dumps(used_configs)} if used_configs else {}),   # step/param -> config
                 # "<step>/<output>" -> the data source reused for it; pipeline output -> the same
                 **({"hydrowf/cached": json.dumps(plan.cached),
                     "hydrowf/cached-outputs": json.dumps(plan.cached_outputs),
