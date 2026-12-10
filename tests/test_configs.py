@@ -1,9 +1,13 @@
 """Schema and config entries, config parameters and ConfigInput (design configs.md)."""
+import json
+import re
+
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from hydrowf_core.adapters.argo import UnsupportedForArgo, render
+from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, config_file, render, step_keys
 from hydrowf_core.config_text import ConfigTextError, load_config_text
 from hydrowf_core.models import ENTRIES, Config, ConfigSchema, Parameter, Tool
 from hydrowf_core.models.entries import MAX_CONFIG_BYTES, MAX_JSON_DEPTH, MAX_STEPS, config_problems
@@ -273,10 +277,101 @@ def test_a_pipeline_input_of_another_type_doesnt_feed_it():
                      "wants config"]
 
 
-def test_argo_refuses_configs_until_the_runtime_writes_them():
-    entries = ENTRIES.validate_python([SCHEMA, CONFIG, TOOL, pipeline({"config": CONFIG_REF})])
-    with pytest.raises(UnsupportedForArgo, match=r"s\.settings"):
-        render(entries[-1], entries, {})
+def render_step(*entries, inputs=None):
+    """The rendered workflow's one step template, and the workflow."""
+    entries = ENTRIES.validate_python(list(entries))
+    workflow = render(entries[-1], entries, inputs or {})
+    return workflow["spec"]["templates"][1], workflow
+
+
+def test_a_registered_config_is_written_as_a_file_the_tool_is_given():
+    template, _ = render_step(SCHEMA, CONFIG, TOOL, pipeline({"config": CONFIG_REF}))
+    (artifact,) = template["inputs"]["artifacts"]
+    assert artifact["path"] == "/work/inputs/settings.json"
+    assert json.loads(artifact["raw"]["data"]) == CONFIG["value"]
+    assert template["container"]["args"] == ["--settings", "/work/inputs/settings.json"]
+
+
+def test_a_yaml_parameter_gets_a_yaml_name_and_a_path_wins():
+    yaml_tool = {**TOOL, "inputs": [{**CONFIG_PARAM, "file_format": "yaml"}]}
+    template, _ = render_step(SCHEMA, CONFIG, yaml_tool, pipeline({"config": CONFIG_REF}))
+    assert template["inputs"]["artifacts"][0]["path"] == "/work/inputs/settings.yaml"
+    placed = {**TOOL, "inputs": [{**CONFIG_PARAM, "path": "config/realization.json"}]}
+    template, _ = render_step(SCHEMA, CONFIG, placed, pipeline({"config": CONFIG_REF}))
+    assert template["inputs"]["artifacts"][0]["path"] == "/work/config/realization.json"
+
+
+def test_braces_in_a_config_never_reach_argo_as_templates():
+    loose = {**SCHEMA, "json_schema": {"type": "object"}}
+    value = {"init": "./config/{{id}}.ini", "expr": "{{=1+1}}", "name": "{{workflow.name}}", "{{key}}": [{}],
+             "env": "$$ $(ARGO_POD_NAME) ${HOME}"}
+    template, _ = render_step(loose, {**CONFIG, "value": value}, TOOL, pipeline({"config": CONFIG_REF}))
+    data = template["inputs"]["artifacts"][0]["raw"]["data"]
+    assert "{{" not in data and "$" not in data
+    assert json.loads(data) == value
+
+
+@pytest.mark.parametrize("value", [
+    {"a": "{", "b": "}", "c": "\\{\\}", "d": "\"{{\"", "e": [{"f": {}}]},
+    {"x": "\\", "y": "{\\\"}", "z": {"{": {"}": "{}"}}},
+    {"tol": 1e-05, "big": 1e16, "neg": -2.5e-300, "int": 10, "flag": True, "none": None, "list": [1e5, 0.5]},
+    {"del": "a\x7fb", "nel": "a\x85b", "c1": "\x84", "nonchar": "\ufffe\uffff", "lone": "\ud800",
+     "ok": "\u2028\ufeff\xa0😀", "dollar": "$$",
+     "ls": "a \u2028 b", "ps": "\u2029--- x"},
+    {"a": [True, 1e-05], "b": False, "c": 1e+300},
+])
+def test_a_config_file_reads_back_as_its_value(value):
+    text = config_file(value)
+    assert "{{" not in text and json.loads(text) == value == yaml.safe_load(text)   # yaml parameters read it too
+
+
+def test_a_config_pipeline_input_names_the_config_to_use():
+    run = pipeline({"input": "settings"}, [CONFIG_PARAM])
+    template, _ = render_step(SCHEMA, CONFIG, TOOL, run, inputs={"settings": "alice/quick@0.1.0"})
+    assert json.loads(template["inputs"]["artifacts"][0]["raw"]["data"]) == CONFIG["value"]
+
+
+@pytest.mark.parametrize("given, message", [
+    ("alice/other@0.1.0", "not a config this run can use"),
+    ("alice/quick", "<namespace>/<name>@<version>"),
+    ("alice/quick@0.1.0", "follows hydrowf/eval@2.0.0"),
+])
+def test_a_config_pipeline_input_is_checked(given, message):
+    other = {**CONFIG, "type": EVAL_2, "value": {"metrics": ["kge"]}}
+    narrow = {**TOOL, "inputs": [{**CONFIG_PARAM, "schemas": [EVAL_1, EVAL_2]}]}
+    run = pipeline({"input": "settings"}, [CONFIG_PARAM])
+    entries = [SCHEMA, SCHEMA_2, other if "2.0.0" in message else CONFIG, narrow, run]
+    with pytest.raises(BadInputs, match=re.escape(message)):
+        render_step(*entries, inputs={"settings": given})
+
+
+def test_a_step_s_config_files_are_bounded():
+    loose = {**SCHEMA, "json_schema": {"type": "object"}}
+    for text in ("x" * 130_000, "<" * 25_000):           # Argo's JSON writes each < as 6 bytes
+        with pytest.raises(UnsupportedForArgo, match="as Argo hands it to the pod: at most 122880"):
+            render_step(loose, {**CONFIG, "value": {"text": text}}, TOOL, pipeline({"config": CONFIG_REF}))
+    render_step(loose, {**CONFIG, "value": {"text": "x" * 110_000}}, TOOL, pipeline({"config": CONFIG_REF}))
+
+
+def test_a_run_s_config_files_are_bounded_together():
+    loose = {**SCHEMA, "json_schema": {"type": "object"}}
+    big = {**CONFIG, "value": {"text": "x" * 90_000}}
+    steps = [{"name": f"s{i}", "tool": {"id": "hydrowf/t", "version": "0.1.0"},
+              "inputs": {"settings": {"config": CONFIG_REF}}} for i in range(12)]
+    with pytest.raises(UnsupportedForArgo, match="the run's config files come to"):
+        render_step(loose, big, TOOL, {**pipeline({"config": CONFIG_REF}), "steps": steps})
+
+
+def test_a_step_memo_key_follows_the_configs_value():
+    memo_tool = {**TOOL, "memoizable": True}
+
+    def key(value):
+        entries = ENTRIES.validate_python([SCHEMA, {**CONFIG, "value": value}, memo_tool,
+                                           pipeline({"config": CONFIG_REF})])
+        return step_keys(entries[-1], entries, {})["s"]
+
+    assert key({"metrics": ["kge"]}) == key({"metrics": ["kge"]})
+    assert key({"metrics": ["kge"]}) != key({"metrics": ["nse"]})
 
 
 # ------------------------------------------------------------------ JSON and YAML text

@@ -163,7 +163,22 @@ to the caller, and has one of the input's schemas before the job starts.
 ## 5. Running (task 3)
 
 - The runtime renders with the configs a run uses, as it renders with data sources. It writes each config's
-  value to the parameter's path, as JSON, or as YAML when the parameter says `file_format: yaml`.
+  value to the parameter's path (default `inputs/<name>.json`, or `.yaml`) as compact JSON, for
+  `file_format: yaml` too: written so that YAML 1.1 readers (PyYAML) read the same value (below), one writer
+  serves both. A config pipeline input's value is
+  `<namespace>/<name>@<version>`; the caller's service passes the configs the caller may use.
+- **Argo evaluates `{{...}}` anywhere in a workflow**, a raw artifact's text included (`{{=...}}` as an
+  expression; checked on kind, Argo v4.1.6), and has no escape; and it hands the template to the pod in an
+  env var, where `$(VAR)` is expanded and `$$` becomes `$`. So inside a JSON string every `{`, `}` and `$` is
+  written `\uXXXX`, which the tool's parser reads back as the character; outside strings an object's `{` is
+  followed by `"` or `}`. For YAML 1.1 readers, DEL, the C1 controls, U+2028, U+2029, U+FFFE, U+FFFF and lone surrogates are
+  escaped too, and a number with an exponent gets a `.0` (`1.0e-05`). The file is the step template's own raw
+  artifact, like a tool's `files`.
+- A step with configs comes to at most 120 KiB as Argo hands its template to the pod (Go's JSON, where `<`, `>`
+  and `&` take 6 bytes each): past about 128 KiB Argo moves the template into a ConfigMap its service account
+  may not create (on kind, a 200 KB config and a 60 KB config of `<` never started). A later platform change
+  lets Argo create ConfigMaps and lifts this. A run's come to at most 1 MiB
+  (each step carries its own copy). Configs up to 256 KiB can be registered; the larger ones wait for that.
 - **The memo key includes a hash of the config's value** (sha256 of its JSON with sorted keys), so two
   configs, even two with the same id across a future inline path, never share a cached result.
 - 256 KiB per config keeps a run's workflow object small: Argo stores the workflow in Kubernetes (etcd caps
