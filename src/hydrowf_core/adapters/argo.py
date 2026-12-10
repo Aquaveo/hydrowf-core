@@ -25,7 +25,12 @@ its argument list filled in (Tool.argv). File and directory parameters become Ar
   (OnWorkflowCompletion); a pipeline output goes when the workflow is deleted (OnWorkflowDeletion, the
   workflow's). The hydrowf/step-formats annotation records every step output's datatype (<step>/<output>
   -> id@version), and hydrowf/keep the keep list
-- a tool's `files` are raw artifacts
+- a tool's `files` are raw artifacts, and so is a config a config parameter takes (design configs.md 5): a
+  registered one (ConfigInput), or the one a config pipeline input names (<namespace>/<name>@<version>; the
+  caller's service puts the configs the caller may use in `entries`). It is written at the parameter's path
+  (default inputs/<name>.json, or .yaml) as JSON, every brace inside a string escaped (config_file): Argo
+  evaluates {{...}} anywhere in a workflow, raw artifacts included, {{=...}} as an expression. A step's memo key
+  holds the sha256 of each config's value.
 - an output is stored as files (archive: none), unless its datatype's storage says archive: tgz, in
   which case Argo packs it into one .tgz (its default), <output>.tgz. Files get an explicit key under
   the output's folder: a directory's ends in "/", because Argo's artifact GC deletes the files under a key
@@ -62,9 +67,9 @@ from dataclasses import dataclass, field
 from pydantic import TypeAdapter, ValidationError
 
 from hydrowf_core.models.entries import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
-                                         ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef, ExternalStorage,
-                                         JobName,
-                                         Link, ParamValue, Parameter, Pipeline, PipelineInput, StacStorage, Step, Tool,
+                                         Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
+                                         ExternalStorage, JobName, Link, ParamValue, Parameter, Pipeline, PipelineInput,
+                                         StacStorage, Step, Tool,
                                          Value, chosen_format, datatype_patterns, fill, format_name, input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
                                          param_value_problem, value_problem, MAX_ITEMS)
@@ -78,6 +83,11 @@ RUN_NAME = "{{workflow.name}}"          # {run}: Argo puts the workflow's name h
 TEMPLATE_SYNTAX = re.compile(r"[{}$\x00-\x1f]")        # and control characters (newlines in args)
 MAX_KEEP_DAYS = 3650                    # ttlStrategy's seconds are an int32 in Argo: under 24855 days
 MAX_TEXT = 1024                         # before any registry pattern runs on it
+MAX_CONFIG_FILES = 1024 * 1024          # a run's config files, all steps: etcd stores the workflow (~1.5 MiB)
+# a step's template as its pod gets it: Argo hands it over in one env var (Linux: 128 KiB a string); past that it
+# needs a ConfigMap its service account may not create (checked on kind: a 200 KB config never started).
+# shortcut: only steps with configs are sized; drop the limit once the platform lets Argo create ConfigMaps
+MAX_STEP_TEMPLATE = 120 * 1024
 Entrypoint = Callable[[str], "list[str] | None"]
 
 
@@ -85,15 +95,94 @@ class UnsupportedForArgo(ValueError):
     """The pipeline uses something this adapter can't run yet."""
 
 
-def refuse_configs(pipeline: Pipeline, tools: Mapping[tuple[str, str], Tool]) -> None:
-    """UnsupportedForArgo when the pipeline feeds a config parameter, or has a config source anywhere: the runtime
-    doesn't write config files yet. shortcut: refuse until the config file and its memo key land (task 3 of
-    design configs.md)."""
-    fed = [f"{step.name}.{name}" for step in pipeline.steps for name, src in step.inputs.items()
-           if isinstance(src, ConfigInput) or ((tool := tools.get(step.tool.key()))
-                                               and any(p.name == name and p.type == "config" for p in tool.inputs))]
-    if fed or any(p.type == "config" for p in pipeline.inputs):
-        raise UnsupportedForArgo(f"config parameters don't run on Argo yet ({', '.join(fed) or 'pipeline inputs'})")
+CONFIG_REF = re.compile(r"([a-z0-9][a-z0-9./-]*)@([0-9]+\.[0-9]+\.[0-9]+)")   # a config pipeline input's value
+
+
+def config_key(value: object) -> tuple[str, str] | None:
+    """(id, version) of a config pipeline input's value, "<namespace>/<name>@<version>"; None when it isn't one."""
+    match = CONFIG_REF.fullmatch(value) if isinstance(value, str) else None
+    return (match.group(1), match.group(2)) if match else None
+
+
+def config_inputs(pipeline: Pipeline, values: Mapping[str, ParamValue | None],
+                  entries: Iterable[Entry]) -> dict[str, Config]:
+    """Config pipeline input name -> the config the run's value names, for the inputs that have one. BadInputs when
+    it isn't among `entries` (the configs the caller's service lets this caller use) or follows a schema version
+    the input doesn't accept."""
+    configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
+    chosen: dict[str, Config] = {}
+    for param in pipeline.inputs:
+        if param.type != "config" or values.get(param.name) is None:
+            continue
+        config = configs.get(config_key(values[param.name]))
+        if config is None:
+            raise BadInputs(f"input {param.name}: {values[param.name]} is not a config this run can use")
+        if config.type not in param.schemas:
+            accepted = ", ".join(f"{ref.id}@{ref.version}" for ref in param.schemas)
+            raise BadInputs(f"input {param.name}: {config.id}@{config.version} follows "
+                            f"{config.type.id}@{config.type.version}; the input accepts {accepted}")
+        chosen[param.name] = config
+    return chosen
+
+
+def string_escaped(char: str) -> bool:
+    r"""A character config_file writes as \uXXXX inside a string: braces ({{...}} is Argo's template syntax), $
+    ($(VAR) is expanded in the env var Argo hands the template over in; checked on kind, Argo v4.1.6), and what a
+    YAML 1.1 reader (PyYAML) refuses or folds: DEL, the C1 controls, U+2028, U+2029
+    (line breaks to it, which eat the spaces around them), U+FFFE, U+FFFF, lone surrogates."""
+    return char in "{}$\x7f\u2028\u2029\ufffe\uffff" or "\x80" <= char <= "\x9f" or "\ud800" <= char <= "\udfff"
+
+
+def config_file(value: dict) -> str:
+    r"""A config's value as the file its tool reads: compact JSON that a YAML reader reads as the same value too,
+    so it serves file_format yaml as well. Argo evaluates {{...}} anywhere in a workflow, raw artifacts included
+    ({{=...}} as an expression), and has no escape: inside strings the characters string_escaped names are written
+    \uXXXX, which the tool's parser reads back as the character. Outside strings an object's { is followed by " or
+    }, so the text never holds "{{". A number with an exponent gets a ".0" mantissa (1e-05 -> 1.0e-05): YAML 1.1
+    reads 1e-05 as text."""
+    out: list[str] = []
+    in_string = escaped = in_number = dot = False
+    for char in json.dumps(value, separators=(",", ":"), ensure_ascii=False):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            elif string_escaped(char):
+                out.append(f"\\u{ord(char):04x}")
+                continue
+        elif char == '"':
+            in_string, in_number = True, False
+        elif char in "-0123456789" and not in_number:
+            in_number, dot = True, False
+        elif in_number and char == ".":
+            dot = True
+        elif in_number and char in "eE" and not dot:
+            out.append(".0")
+            dot = True
+        elif char not in "0123456789+-eE.":
+            in_number = False
+        out.append(char)
+    text = "".join(out)
+    if "{{" in text:                       # never: the rule above leaves none; Argo must never see one
+        raise UnsupportedForArgo("a config's file would hold {{, which Argo evaluates")
+    return text
+
+
+def env_size(template: dict) -> int:
+    """The bytes of `template` as Argo puts it in its pod's env: Go's JSON, which writes <, > and & as 6-byte
+    < and U+2028, U+2029 as 6 bytes (3 in UTF-8). Checked on kind: a 60 KB config of < didn't start."""
+    text = json.dumps(template, separators=(",", ":"), ensure_ascii=False)
+    return (len(text.encode()) + 5 * sum(text.count(c) for c in "<>&")
+            + 3 * (text.count("\u2028") + text.count("\u2029")))
+
+
+def config_hash(config: Config) -> str:
+    """The sha256 of a config's value as canonical JSON: what a memo key holds for it."""
+    return hashlib.sha256(json.dumps(config.value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode()).hexdigest()
 
 
 LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?")   # Kubernetes' rule
@@ -230,6 +319,9 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dic
                 raise BadInputs(f"input {param.name} is required")
         elif param.type in FILE_TYPES or param.type == "dataset":       # a dataset: a key read in place
             s3_key(value)
+        elif param.type == "config":
+            if config_key(value) is None:
+                raise BadInputs(f"input {param.name}: a config input is <namespace>/<name>@<version>, not {value!r}")
         elif problem := param_value_problem(param, value):
             raise BadInputs(f"input {param.name}: {problem}")
         values[param.name] = value
@@ -301,19 +393,22 @@ def caller_read(where: str, url: object, reader: Reader | None) -> str:
 
 def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
                 data: Mapping[tuple[str, str], DataSource | DataType] | None = None, reader: Reader | None = None,
-                input_types: Mapping[str, str] | None = None, linked: Mapping[tuple[str, str], str] | None = None
+                input_types: Mapping[str, str] | None = None, linked: Mapping[tuple[str, str], str] | None = None,
+                configs: Mapping[tuple[str, str], Config] | None = None, chosen: Mapping[str, Config] | None = None
                 ) -> tuple[dict[str, ParamValue | None], dict[str, dict], list[str]]:
     """Where each of the tool's inputs comes from, for one step.
 
     Returns (scalars, artifacts, reads):
     - scalars: input name -> value, for every non-file input (unset optional ones as None)
     - artifacts: input name -> Argo artifact source, for file/directory inputs that have one:
-      {"s3": {"key": ...}} from a pipeline input or a hosted data source, {"from": "{{tasks...}}"} from a link
+      {"s3": {"key": ...}} from a pipeline input or a hosted data source, {"from": "{{tasks...}}"} from a link;
+      and for config inputs that have one, {"raw": {"data": <config_file>}}
     - reads: the keys in our bucket the step reads in place (dataset parameters), which its read keys cover
 
     `input_types` is the pipeline's input name -> parameter type: a dataset parameter reads in place only from a
     `dataset` pipeline input (whose value the caller's service checked as one), never from any other.
     `linked`: (step, output) -> the key of an earlier step's output that a dataset parameter reads in place.
+    `configs`: the registered configs by (id, version), for ConfigInput; `chosen`: config_inputs.
     """
     scalars: dict[str, ParamValue | None] = {}
     artifacts: dict[str, dict] = {}
@@ -321,6 +416,13 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
     where = f"step {step.name}"
     for param in tool.inputs:                      # the parameters, so unconnected ones get their default
         src = step.inputs.get(param.name)
+        if param.type == "config":
+            config = step_config(f"{where}.{param.name}", param, src, configs or {}, chosen or {})
+            if config is None:
+                scalars[param.name] = None          # optional and unconnected: argv needs every name
+            else:
+                artifacts[param.name] = {"raw": {"data": config_file(config.value)}}
+            continue
         if isinstance(src, DataInput):
             value, artifact, read = data_input(step, tool, param, src, data or {}, reader)
             if artifact is not None:
@@ -363,6 +465,26 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
         elif value is not None:                   # an unset optional file is simply not staged
             artifacts[param.name] = {"s3": {"key": s3_key(value)}}
     return scalars, artifacts, reads
+
+
+def step_config(where: str, param: Parameter, src: object, configs: Mapping[tuple[str, str], Config],
+                chosen: Mapping[str, Config]) -> Config | None:
+    """The config a config parameter gets: the registered one a ConfigInput names, or the one a pipeline input
+    chose (config_inputs); None when nothing feeds it. UnsupportedForArgo for anything registry.check refuses."""
+    if isinstance(src, ConfigInput):
+        config = configs.get(src.config.key())
+        if config is None:
+            raise UnsupportedForArgo(f"{where}: {src.config.id}@{src.config.version} is not a registered config")
+    elif isinstance(src, PipelineInput):
+        config = chosen.get(src.input)
+    elif src is None:
+        config = None
+    else:
+        raise UnsupportedForArgo(f"{where}: a config parameter takes a config or a config input")
+    if config is not None and config.type not in param.schemas:
+        raise UnsupportedForArgo(f"{where}: {config.id} follows {config.type.id}@{config.type.version}, which "
+                                 "the parameter doesn't accept")
+    return config
 
 
 def resources(tool: Tool) -> dict:
@@ -518,6 +640,11 @@ def in_place_links(pipeline: Pipeline, tools: Mapping[tuple[str, str], Tool]) ->
     return found
 
 
+def default_path(param: Parameter) -> str:
+    """Where an input is staged when its parameter has no `path`: inputs/<name>, a config's with its extension."""
+    return f"inputs/{param.name}.{param.file_format or 'json'}" if param.type == "config" else f"inputs/{param.name}"
+
+
 def container_template(step: Step, tool: Tool, scalars: dict[str, ParamValue | None], staged: Iterable[str],
                        entrypoint: Entrypoint | None, archives: Mapping[str, str] | None = None,
                        reader: Reader | None = None, reads: Iterable[str] = (),
@@ -537,9 +664,11 @@ def container_template(step: Step, tool: Tool, scalars: dict[str, ParamValue | N
             raise BadInputs(f"step {step.name}: path {path!r} becomes {filled!r}, outside {tool.workdir}")
         return f"{tool.workdir}/{filled}"
 
-    paths = {p.name: at(p.path or f"inputs/{p.name}") for p in tool.inputs if p.name in staged}
+    paths = {p.name: at(p.path or default_path(p)) for p in tool.inputs if p.name in staged}
     values = {**runtime, **{p.name: None for p in tool.inputs if p.type in FILE_TYPES}, **paths}
-    in_artifacts = [{"name": k8s_name(name), "path": path} for name, path in paths.items()]
+    raws = {name: src["raw"] for name, src in staged.items() if "raw" in src} if isinstance(staged, Mapping) else {}
+    in_artifacts = [{"name": k8s_name(name), "path": path, **({"raw": raws[name]} if name in raws else {})}
+                    for name, path in paths.items()]       # a config's file is the template's own, like `files`
     in_artifacts += [{"name": f"file-{n}", "path": at(path), "raw": {"data": content}}
                      for n, (path, content) in enumerate(tool.files.items())]
 
@@ -597,10 +726,14 @@ def memo_value(param: Parameter, value: ParamValue | None) -> ParamValue | None:
 
 
 def memo_input(param: Parameter, src: object, values: Mapping[str, ParamValue | None], keys: Mapping[str, str],
-               input_key: InputKey | None) -> object:
+               input_key: InputKey | None, configs: Mapping[tuple[str, str], Config] | None = None,
+               chosen: Mapping[str, Config] | None = None) -> object:
     """What one input parameter contributes to its step's memo key, or NO_KEY when it makes the step keyless. An
     s3:// input naming a whole output counts as a link to it (the same bytes, the same entry); a file inside
-    one adds its path."""
+    one adds its path. A config counts by its value's hash (config_hash): the bytes the tool reads."""
+    if param.type == "config":
+        config = step_config(param.name, param, src, configs or {}, chosen or {})
+        return {"config": config_hash(config) if config else None}
     if isinstance(src, DataInput):
         return {"data": f"{src.data.id}@{src.data.version}"}
     if isinstance(src, Link):
@@ -628,13 +761,14 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
     datatype each file or directory output is written as (with its version when known). A step whose tool
     isn't `memoizable`, or that reads anything without a key (a keyless s3:// input, a keyless upstream step),
     has none, nor do the steps downstream of it. Equal keys mean equal bytes, as far as the tools' authors
-    say. BadInputs for inputs render would refuse."""
+    say. BadInputs for inputs render would refuse, UnsupportedForArgo for a config the step can't take."""
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
-    refuse_configs(pipeline, tools)
     latest = latest_datatypes(entries)
     values = pipeline_values(pipeline, inputs)
     check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
+    configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
+    chosen = config_inputs(pipeline, values, entries)
     steps = {s.name: s for s in pipeline.steps}
     keys: dict[str, str] = {}
     for name in pipeline.order():
@@ -644,7 +778,7 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
             continue
         memo_inputs = {}
         for param in tool.inputs:
-            entry = memo_input(param, step.inputs.get(param.name), values, keys, input_key)
+            entry = memo_input(param, step.inputs.get(param.name), values, keys, input_key, configs, chosen)
             if entry is NO_KEY:
                 break
             memo_inputs[param.name] = entry
@@ -805,11 +939,12 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         raise ValueError(f"{', '.join(reserved)}: render() sets these labels itself")
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
-    refuse_configs(pipeline, tools)
     archives = output_archives(entries)
     data = {(x.id, x.version): x for x in entries if isinstance(x, (DataSource, DataType))}
     values = pipeline_values(pipeline, inputs)
     check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
+    configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
+    chosen = config_inputs(pipeline, values, entries)
     steps = {s.name: s for s in pipeline.steps}
     hits = {step: dict(outputs) for step, outputs in (hits or {}).items()}
     plan = reuse_plan(pipeline, tools, data, list(keep), dict(memo_keys or {}), hits) if hits else None
@@ -827,6 +962,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         raise UnsupportedForArgo(f"reading step {step}'s output {output} in place needs the workflow's name "
                                  "(render's name): the reading step's argument and read keys name its key")
     linked: dict[tuple[str, str], str] = {}         # (step, output) -> its key, for the steps that read it
+    written = 0                                     # bytes of config files, all steps
     for step_name in pipeline.order():
         if step_name in skipped:                    # reused, or only reused steps read it: not run
             continue
@@ -836,7 +972,8 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
             raise UnsupportedForArgo(f"step {step_name}: {step.tool.id}@{step.tool.version} is not a registered tool")
         if "argo" not in tool.runs_on:
             raise UnsupportedForArgo(f"step {step_name}: {tool.id} does not run on argo")
-        scalars, artifacts, step_reads = task_inputs(step, tool, values, data, reader, input_types, linked)
+        scalars, artifacts, step_reads = task_inputs(step, tool, values, data, reader, input_types, linked, configs,
+                                                     chosen)
         ours = f"s3://{reader.bucket}/" if reader else ""
         if step_reads and any(isinstance(v, str) and v.startswith("s3://") and not v.startswith(ours)
                               for x in scalars.values() for v in (x if isinstance(x, list) else [x])):
@@ -859,8 +996,16 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         deps = sorted({src.step for src in step.inputs.values() if isinstance(src, Link)})
         if deps:
             task["dependencies"] = deps
-        if artifacts:
-            task["arguments"] = {"artifacts": [{"name": k8s_name(n), **src} for n, src in artifacts.items()]}
+        step_written = sum(len(src["raw"]["data"].encode()) for src in artifacts.values() if "raw" in src)
+        if step_written and (size := env_size(template)) > MAX_STEP_TEMPLATE:     # its files and config included
+            raise UnsupportedForArgo(f"step {step_name}: with its config files, the step comes to {size} bytes as "
+                                     f"Argo hands it to the pod: at most {MAX_STEP_TEMPLATE}")
+        written += step_written
+        if written > MAX_CONFIG_FILES:              # each step carries its own copy
+            raise UnsupportedForArgo(f"the run's config files come to {written} bytes: at most {MAX_CONFIG_FILES}")
+        passed = {n: src for n, src in artifacts.items() if "raw" not in src}     # raw ones are the template's
+        if passed:
+            task["arguments"] = {"artifacts": [{"name": k8s_name(n), **src} for n, src in passed.items()]}
         tasks.append(task)
 
     outputs = {out: f"{link.step}/{k8s_name(link.output)}" for out, link in pipeline.outputs.items()
