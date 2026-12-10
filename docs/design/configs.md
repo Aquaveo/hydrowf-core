@@ -174,6 +174,10 @@ to the caller, and has one of the input's schemas before the job starts.
   followed by `"` or `}`. For YAML 1.1 readers, DEL, the C1 controls, U+2028, U+2029, U+FFFE, U+FFFF and lone surrogates are
   escaped too, and a number with an exponent gets a `.0` (`1.0e-05`). The file is the step template's own raw
   artifact, like a tool's `files`.
+- **/ogc** offers a config pipeline input as a string, `<namespace>/<name>@<version>`, with the accepted
+  schema versions in its description and in `x-hydrowf-schemas` (id@version), so a client can list the
+  configs that fit. hydrowf-ogc renders with the caller's view of the registry (public entries and their own),
+  so a run uses only configs its caller may use; anything else is a 400.
 - A step with configs comes to at most 120 KiB as Argo hands its template to the pod (Go's JSON, where `<`, `>`
   and `&` take 6 bytes each): past about 128 KiB Argo moves the template into a ConfigMap its service account
   may not create (on kind, a 200 KB config and a 60 KB config of `<` never started). A later platform change

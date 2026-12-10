@@ -7,7 +7,7 @@ import yaml
 
 from hydrowf_core.adapters.ogc import S3_URI, param_schema, process_description
 from hydrowf_core.models import ENTRIES, Pipeline
-from hydrowf_core.models.entries import Parameter
+from hydrowf_core.models.entries import CONFIG_REF, Parameter, anchored
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ENTRY_LIST = ENTRIES.validate_python(yaml.safe_load((FIXTURES / "entries.yaml").read_text()))
@@ -90,3 +90,39 @@ def test_a_value_bound_by_two_patterns_publishes_both():
     schema = process_description(pipeline.model_copy(update={"inputs": own}), entries)["inputs"]["feature"]["schema"]
     assert schema == {"type": "string", "allOf": [{"pattern": "^(?:[a-z0-9-]{1,20})$"},
                                                   {"pattern": "^(?:gage-[0-9]+)$"}]}
+
+
+# ---- config inputs (design configs.md 5)
+
+EVAL = [{"id": "alice/eval", "version": "1.0.0"}, {"id": "alice/eval", "version": "2.0.0"}]
+CONFIG_INPUT = {"name": "settings", "type": "config", "schemas": EVAL, "description": "Evaluation settings."}
+
+
+@pytest.mark.parametrize("value, fits", [
+    ("alice/quick@0.1.0", True), ("hydrowf/ngen.lstm@10.0.3", True),
+    ("alice/quick", False), ("alice@0.1.0", False), ("Alice/quick@0.1.0", False), ("alice/quick@0.1", False),
+    ("alice/quick@0.1.0 ", False), ("s3://b/k", False), ("alice/quick@\u0661.0.0", False),
+])
+def test_a_config_input_is_the_config_to_use(value, fits):
+    schema = param_schema(Parameter.model_validate(CONFIG_INPUT))
+    assert schema["type"] == "string"
+    assert bool(re.search(schema["pattern"], value)) is fits
+
+
+@pytest.mark.parametrize("optional", [False, True])
+def test_a_config_input_names_the_schemas_it_accepts(optional):
+    entries = ENTRIES.validate_python([
+        *({"kind": "schema", "id": ref["id"], "version": ref["version"], "title": "eval",
+           "json_schema": {"type": "object"}} for ref in EVAL),
+        {"kind": "tool", "id": "alice/evaluate", "version": "0.1.0", "title": "evaluate", "image": "busybox:1.36",
+         "args": ["{settings}"], "inputs": [{k: v for k, v in CONFIG_INPUT.items() if k != "description"}]},
+        {"kind": "pipeline", "id": "alice/eval-run", "version": "0.1.0", "title": "run",
+         "inputs": [{**CONFIG_INPUT, "optional": optional}],
+         "steps": [{"name": "s", "tool": {"id": "alice/evaluate", "version": "0.1.0"},
+                    "inputs": {"settings": {"input": "settings"}}}]}])
+    described = process_description(entries[-1], entries)["inputs"]["settings"]
+    assert described["x-hydrowf-schemas"] == ["alice/eval@1.0.0", "alice/eval@2.0.0"]
+    assert described["description"] == ("Evaluation settings. (a config following alice/eval@1.0.0 or "
+                                        "alice/eval@2.0.0)")
+    assert described["minOccurs"] == (0 if optional else 1)
+    assert described["schema"] == {"type": "string", "pattern": anchored(CONFIG_REF)}

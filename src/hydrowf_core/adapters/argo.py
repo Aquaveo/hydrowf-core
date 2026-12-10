@@ -66,7 +66,7 @@ from dataclasses import dataclass, field
 
 from pydantic import TypeAdapter, ValidationError
 
-from hydrowf_core.models.entries import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
+from hydrowf_core.models.entries import (CONFIG_REF, MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
                                          ExternalStorage, JobName, Link, ParamValue, Parameter, Pipeline, PipelineInput,
                                          StacStorage, Step, Tool,
@@ -95,12 +95,12 @@ class UnsupportedForArgo(ValueError):
     """The pipeline uses something this adapter can't run yet."""
 
 
-CONFIG_REF = re.compile(r"([a-z0-9][a-z0-9./-]*)@([0-9]+\.[0-9]+\.[0-9]+)")   # a config pipeline input's value
+CONFIG_VALUE = re.compile(CONFIG_REF)          # a config pipeline input's value
 
 
 def config_key(value: object) -> tuple[str, str] | None:
     """(id, version) of a config pipeline input's value, "<namespace>/<name>@<version>"; None when it isn't one."""
-    match = CONFIG_REF.fullmatch(value) if isinstance(value, str) else None
+    match = CONFIG_VALUE.fullmatch(value) if isinstance(value, str) else None
     return (match.group(1), match.group(2)) if match else None
 
 
