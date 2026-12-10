@@ -81,6 +81,10 @@ def entry_id_of(ogc: str) -> str:
 
 
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it
+# a config pipeline input's value, <namespace>/<name>@<version>: the config a run uses (design configs.md 5).
+# [0-9], not \d: Python's \d takes any Unicode digit, a client's (ECMA-262) only ASCII. Parts of at most 10 digits:
+# a config versioned past that can't be named here (SemVer allows longer).
+CONFIG_REF = rf"({NAMESPACE}/{NAME})@([0-9]{{1,10}}\.[0-9]{{1,10}}\.[0-9]{{1,10}})"
 
 
 class Strict(BaseModel):

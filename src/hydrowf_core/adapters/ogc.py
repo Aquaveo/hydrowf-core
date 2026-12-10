@@ -5,14 +5,16 @@ itself: it sets `id` from its config key and `outputTransmission` when missing.
 
 Only the pipeline's own inputs are exposed: a step input the pipeline fixes or leaves at the tool's
 default is not part of the API. File and directory parameters are s3:// URIs, which is what the Argo
-adapter stages (argo.s3_key). Outputs are the s3:// links ArgoRuntime.outputs returns.
+adapter stages (argo.s3_key). A config input is the config to use, <namespace>/<name>@<version> (one the caller
+may use: render checks it); `x-hydrowf-schemas` lists the schema versions it accepts, as id@version, so a client
+can offer the configs that fit. Outputs are the s3:// links ArgoRuntime.outputs returns.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable
 
-from hydrowf_core.models.entries import (MAX_ITEMS, DataType, Entry, Parameter, Pipeline, Tool, anchored, chosen_format,
-                                         datatype_patterns, input_patterns, ogc_id)
+from hydrowf_core.models.entries import (CONFIG_REF, MAX_ITEMS, DataType, Entry, Parameter, Pipeline, Tool, anchored,
+                                         chosen_format, datatype_patterns, input_patterns, ogc_id)
 
 S3_URI = r"^s3://[^/]+/.+"
 JSON_TYPES = {"string": "string", "int": "integer", "float": "number", "boolean": "boolean"}
@@ -27,8 +29,8 @@ def param_schema(param: Parameter) -> dict:
     match param:
         case Parameter(type="enum", symbols=symbols):
             schema = {"type": "string", "enum": list(symbols)}
-        case Parameter(type="config"):
-            raise UnsupportedForOgc(f"parameter {param.name}: config parameters aren't offered through OGC yet")
+        case Parameter(type="config"):         # the config to use, by id and version
+            schema = {"type": "string", "pattern": anchored(CONFIG_REF)}
         case Parameter(type="file" | "directory" | "dataset"):     # a dataset: an s3:// key read in place
             schema = {"type": "string", "format": "uri", "pattern": S3_URI}
         case Parameter(type=t) if t in JSON_TYPES:
@@ -48,6 +50,8 @@ def describe(param: Parameter, data_titles: dict[str, str], data: str | None = N
     """The parameter's description, followed by the title of the datatype it carries (`data`: the format a
     step chose for an output that has several)."""
     parts = [param.description] if param.description else []
+    if param.schemas:
+        parts.append(f"(a config following {' or '.join(f'{ref.id}@{ref.version}' for ref in param.schemas)})")
     data = data or param.data
     if data in data_titles:
         parts.append(f"({data_titles[data]})")
@@ -88,6 +92,7 @@ def process_description(pipeline: Pipeline, entries: Iterable[Entry]) -> dict:
             "schema": schema,
             "minOccurs": 0 if param.optional or param.default is not None else 1,
             "maxOccurs": 1,
+            **({"x-hydrowf-schemas": [f"{ref.id}@{ref.version}" for ref in param.schemas]} if param.schemas else {}),
         }
 
     outputs = {}
