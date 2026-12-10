@@ -27,7 +27,7 @@ from collections.abc import Iterable
 
 from hydrowf_core.models.entries import (DataInput, DataSource, DataType, Entry, ExternalStorage, IcebergStorage, Link,
                                          Parameter, Pipeline, PipelineInput, StacStorage, Step, Tool, Value,
-                                         chosen_format, semver, value_problem)
+                                         chosen_format, param_value_problem, semver, value_problem)
 
 
 def check(entries: Iterable[Entry]) -> list[str]:
@@ -193,15 +193,18 @@ def source_problem(param: Parameter, src: Value | PipelineInput | Link | DataInp
                    by_key: dict[tuple[str, str], Entry], steps: dict[str, Step], tool: Tool) -> str | None:
     """Why `src` can't feed `param` of `tool`, or None if it can."""
     if isinstance(src, Value):
-        return value_problem(param.type, param.symbols, src.value, param.pattern)
+        return param_value_problem(param, src.value)
     if isinstance(src, DataInput):
         return data_input_problem(param, src, by_key, tool)
     if isinstance(src, PipelineInput):
         upstream = pipeline_inputs[src.input]          # declared: the Pipeline model checked it
         what = f"pipeline input {src.input}"
         data = upstream.data
+        if upstream.many != param.many:                # a list is one word per item; a scalar is one word
+            return (f"{what} is {'a list of ' if upstream.many else 'one '}{upstream.type}, the parameter takes "
+                    f"{'a list' if param.many else 'one'}")
         if upstream.type == param.type and upstream.default is not None and param.pattern is not None and (
-                problem := value_problem(param.type, param.symbols, upstream.default, param.pattern)):
+                problem := param_value_problem(param, upstream.default)):
             return f"{what}'s default {problem}"       # a registry mistake: at load, not on execute
     else:
         tool = tools.get(src.step)

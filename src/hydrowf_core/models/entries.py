@@ -421,6 +421,10 @@ class DataSource(EntryBase):
 SCALAR_TYPES = ("string", "int", "float", "boolean", "enum")
 DATA_TYPES = ("file", "directory", "dataset")
 Scalar = Union[str, int, float, bool]
+# what an input may hold: a scalar, or a list of them for a `many` parameter
+ParamValue = Union[Scalar, list[Scalar]]
+MAX_ITEMS = 32                            # a `many` parameter's values: 1 to MAX_ITEMS items
+LIST_TYPES = ("string", "enum", "int", "float")   # the types a `many` parameter may have
 
 # Python types a constant may have for each scalar parameter type (bool is an int in Python: keep it apart).
 VALUE_TYPES = {"string": (str,), "enum": (str,), "int": (int,), "float": (int, float), "boolean": (bool,)}
@@ -476,6 +480,23 @@ def value_problem(param_type: str, symbols: list[str], value: Scalar, pattern: s
     return None
 
 
+def param_value_problem(param: Parameter, value: ParamValue) -> str | None:
+    """Why `value` can't be a value of `param`, or None: for a `many` parameter, 1 to MAX_ITEMS items, each one
+    value_problem takes; otherwise value_problem itself."""
+    if not param.many:
+        if isinstance(value, list):
+            return f"{value!r} is a list, the parameter takes one {param.type}"
+        return value_problem(param.type, param.symbols, value, param.pattern)
+    if not isinstance(value, list):
+        return f"{value!r} is not a list of {param.type}"
+    if not 1 <= len(value) <= MAX_ITEMS:
+        return f"a list of {len(value)} items: it takes 1 to {MAX_ITEMS}"
+    for item in value:
+        if problem := value_problem(param.type, param.symbols, item, param.pattern):
+            return f"item {problem}"
+    return None
+
+
 def _container_path(absolute: bool):
     """Paths inside the container: relative ones sit under the tool's workdir. Never "..", so a
     staged input can't land outside it (pydantic's regex engine has no look-ahead, hence a function)."""
@@ -498,16 +519,20 @@ PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 RUNTIME_NAMES = ("workdir", "cpu", "run")
 
 
+def word(value: Scalar) -> str:
+    """A scalar as a command-line word: booleans as true/false, 4.0 as 4."""
+    if isinstance(value, list):     # Tool's checks keep lists to whole args words (words): never str() one
+        raise TypeError(f"{value!r}: a list is not one word")
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def fill(text: str, values: dict[str, Scalar]) -> str:
     """Replace each {name} in `text` with values[name] (booleans as true/false, 4.0 as 4)."""
-    def one(match: re.Match) -> str:
-        value = values[match.group(1)]
-        if isinstance(value, bool):
-            return str(value).lower()
-        if isinstance(value, float) and value.is_integer():
-            return str(int(value))
-        return str(value)
-    return PLACEHOLDER.sub(one, text)
+    return PLACEHOLDER.sub(lambda match: word(values[match.group(1)]), text)
 
 
 class Parameter(Strict):
@@ -530,7 +555,11 @@ class Parameter(Strict):
     # the whole s3:// URL: '.+\\.gpkg'), run by pydantic on Rust's regex engine (pattern_problem)
     pattern: str | None = None
     optional: bool = False
-    default: Scalar | None = None         # scalars: used when a step leaves the input unconnected
+    default: ParamValue | None = None         # scalars: used when a step leaves the input unconnected
+    # string/enum/int/float: the value is a list of 1 to MAX_ITEMS of them, each checked like one value; in
+    # args only as a whole word ("{models}"), which becomes one word per item. (Not `list`: it would shadow
+    # the builtin in this class's postponed annotations.)
+    many: bool = False
     path: RelPath | None = None           # file/directory: may use {input} placeholders
     description: str = ""
 
@@ -558,6 +587,8 @@ class Parameter(Strict):
                              "for outputs, or `formats`)")
         if self.type not in DATA_TYPES and self.data:
             raise ValueError(f"parameter {self.name}: only file/directory/dataset parameters carry `data`")
+        if self.many and self.type not in LIST_TYPES:
+            raise ValueError(f"parameter {self.name}: only {', '.join(LIST_TYPES)} parameters take `many`")
         if (self.type == "enum") != bool(self.symbols):
             raise ValueError(f"parameter {self.name}: `symbols` goes with type enum, and only with it")
         if self.path is not None and self.type not in ("file", "directory"):
@@ -569,7 +600,7 @@ class Parameter(Strict):
             if problem := pattern_problem(self.pattern):
                 raise ValueError(f"parameter {self.name}: {problem}")
         if self.default is not None:
-            problem = value_problem(self.type, self.symbols, self.default, self.pattern)
+            problem = param_value_problem(self, self.default)
             if problem:
                 raise ValueError(f"parameter {self.name}: default {problem}")
         return self
@@ -615,6 +646,8 @@ class Tool(EntryBase):
         for param in self.outputs:
             if param.pattern is not None:          # a value is checked when it's given: an output never is
                 raise ValueError(f"output {param.name}: only inputs have a `pattern`")
+            if param.many:
+                raise ValueError(f"output {param.name}: only inputs take `many`")
         for param in self.inputs:
             if param.formats:
                 raise ValueError(f"input {param.name}: only outputs list `formats`; an input takes one `data`")
@@ -653,6 +686,9 @@ class Tool(EntryBase):
                 param = inputs.get(name)
                 if param is None:
                     raise ValueError(f"{where} {text!r}: {{{name}}} is not an input")
+                if param.many and (where != "args" or text != f"{{{name}}}"):
+                    raise ValueError(f"{where} {text!r}: {{{name}}} is a list (many): it becomes one word per "
+                                     "item, so it goes in args as a whole word")
                 if param.optional and param.default is None and name != group:
                     raise ValueError(f"{where} {text!r}: {{{name}}} is optional; "
                                      f"put it in a group with when: {name}")
@@ -677,7 +713,7 @@ class Tool(EntryBase):
                              f"{', '.join(f'{{{name}}}' for name in unused)} in args (not only in a group) or env")
         return self
 
-    def argv(self, values: dict[str, Scalar | None]) -> list[str]:
+    def argv(self, values: dict[str, ParamValue | None]) -> list[str]:
         """The container's arguments for one run.
 
         `values` has every input name (defaults already applied; unset optional inputs as None;
@@ -690,17 +726,27 @@ class Tool(EntryBase):
         for arg in self.args:
             if isinstance(arg, ArgGroup):
                 if values.get(arg.when) not in (None, False):     # `is not`: 0 and "" still count as set
-                    argv += [fill(word, values) for word in arg.args]
+                    argv += [w for text in arg.args for w in words(text, values)]
             else:
-                argv.append(fill(arg, values))
+                argv += words(arg, values)
         return argv
+
+
+def words(text: str, values: dict[str, ParamValue | None]) -> list[str]:
+    """The argv words one word of `args` becomes: `fill` makes it one word; a whole-word placeholder of a `many`
+    input ("{models}", whose value is a list) becomes one word per item, each written as `word` writes it.
+    (Tool's checks allow a list placeholder only as a whole word, so a list never meets `fill`.)"""
+    whole = PLACEHOLDER.fullmatch(text)
+    if whole and isinstance(value := values.get(whole.group(1)), list):
+        return [word(item) for item in value]
+    return [fill(text, values)]
 
 
 # ------------------------------------------------------------------ pipelines
 
 # Where a step input gets its value. Exactly one of these shapes (extra="forbid" keeps them apart).
 class Value(Strict):
-    value: str | int | float | bool       # a constant, fixed in the pipeline
+    value: str | int | float | bool | list[Scalar]   # a constant, fixed in the pipeline
 
 
 class PipelineInput(Strict):

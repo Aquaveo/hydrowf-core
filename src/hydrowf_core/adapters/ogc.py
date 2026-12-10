@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from hydrowf_core.models.entries import (DataType, Entry, Parameter, Pipeline, Tool, anchored, chosen_format,
+from hydrowf_core.models.entries import (MAX_ITEMS, DataType, Entry, Parameter, Pipeline, Tool, anchored, chosen_format,
                                          datatype_patterns, input_patterns, ogc_id)
 
 S3_URI = r"^s3://[^/]+/.+"
@@ -35,6 +35,8 @@ def param_schema(param: Parameter) -> dict:
                 schema["pattern"] = anchored(param.pattern)
         case _:
             raise UnsupportedForOgc(f"parameter {param.name}: {param.type} parameters need a data driver")
+    if param.many:                         # a list: the schema above is each item's
+        schema = {"type": "array", "items": schema, "minItems": 1, "maxItems": MAX_ITEMS}
     if param.default is not None:          # False and 0 are real defaults
         schema["default"] = param.default
     return schema
@@ -67,14 +69,15 @@ def process_description(pipeline: Pipeline, entries: Iterable[Entry]) -> dict:
         schema = param_schema(param)
         found = input_patterns(pipeline, param, tools, patterns_of)   # render enforces every one
         if param.type == "string":
-            schema.pop("pattern", None)
+            each = schema["items"] if param.many else schema    # a list: the patterns are each item's
+            each.pop("pattern", None)
             match found:
                 case []:
                     pass
                 case [one]:
-                    schema["pattern"] = anchored(one)
+                    each["pattern"] = anchored(one)
                 case several:                 # a value fed to two tools must fit both
-                    schema["allOf"] = [{"pattern": anchored(p)} for p in several]
+                    each["allOf"] = [{"pattern": anchored(p)} for p in several]
         elif found:                            # file/directory/dataset: the s3:// pattern stays, theirs beside it
             schema["allOf"] = [{"pattern": anchored(p)} for p in found]
         inputs[param.name] = {

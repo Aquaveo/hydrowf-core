@@ -63,10 +63,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from hydrowf_core.models.entries import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
                                          DataInput, DataSource, DataType, Entry, EntryRef, ExternalStorage, JobName,
-                                         Link, Parameter, Pipeline, PipelineInput, Scalar, StacStorage, Step, Tool,
+                                         Link, ParamValue, Parameter, Pipeline, PipelineInput, StacStorage, Step, Tool,
                                          Value, chosen_format, datatype_patterns, fill, format_name, input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
-                                         value_problem)
+                                         param_value_problem, value_problem, MAX_ITEMS)
 from hydrowf_core.registry.validate import data_input_problem
 
 FILE_TYPES = ("file", "directory")
@@ -194,18 +194,23 @@ def s3_key(url: object) -> str:
     return url.split("/", 3)[3]
 
 
-def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, Scalar]) -> dict[str, Scalar | None]:
+def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dict[str, ParamValue | None]:
     """The run's value for every pipeline input (given, or the parameter's default); checks each one."""
     unknown = sorted(inputs.keys() - {p.name for p in pipeline.inputs})
     if unknown:
         raise BadInputs(f"{pipeline.id} has no inputs {unknown}")
-    values: dict[str, Scalar | None] = {}
+    values: dict[str, ParamValue | None] = {}
     for param in pipeline.inputs:
         value = inputs.get(param.name, param.default)
-        if param.name in inputs and isinstance(value, str):     # the caller's text; defaults are the registry's
-            if len(value) > MAX_TEXT:
+        if isinstance(value, list) and (not param.many or len(value) > MAX_ITEMS):    # before any per-item work
+            raise BadInputs(f"input {param.name}: {param_value_problem(param, value)}")
+        texts = value if isinstance(value, list) else [value]
+        for text in texts if param.name in inputs else ():      # the caller's text; defaults are the registry's
+            if not isinstance(text, str):
+                continue
+            if len(text) > MAX_TEXT:
                 raise BadInputs(f"input {param.name}: longer than {MAX_TEXT} characters")
-            if TEMPLATE_SYNTAX.search(value):
+            if TEMPLATE_SYNTAX.search(text):
                 raise BadInputs(f"input {param.name}: {{, }}, $ and control characters are not allowed "
                                 "(Argo and Kubernetes would read them as templates)")
         if value is None:
@@ -213,24 +218,26 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, Scalar]) -> dict[st
                 raise BadInputs(f"input {param.name} is required")
         elif param.type in FILE_TYPES or param.type == "dataset":       # a dataset: a key read in place
             s3_key(value)
-        elif problem := value_problem(param.type, param.symbols, value, param.pattern):
+        elif problem := param_value_problem(param, value):
             raise BadInputs(f"input {param.name}: {problem}")
         values[param.name] = value
     return values
 
 
-def check_input_patterns(pipeline: Pipeline, values: Mapping[str, Scalar | None],
+def check_input_patterns(pipeline: Pipeline, values: Mapping[str, ParamValue | None],
                          tools: Mapping[tuple[str, str], Tool], patterns_of: Mapping[str, str]) -> None:
     """BadInputs when a pipeline input's value (a string, or a file, directory or dataset input's s3:// URL) doesn't
     match a pattern it must (input_patterns: its own, the tool parameters' it feeds, their datatypes'). Values from
     data sources and step links aren't pipeline inputs: not checked here."""
     for param in pipeline.inputs:
         value = values.get(param.name)
-        if not isinstance(value, str):          # unset; only strings and s3:// URLs carry patterns
+        texts = [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+        if not texts:                           # unset; only strings and s3:// URLs carry patterns
             continue
         for pattern in input_patterns(pipeline, param, tools, patterns_of):
-            if problem := value_problem("string", [], value, pattern):
-                raise BadInputs(f"input {param.name}: {problem}")
+            for text in texts:                  # a list: each item
+                if problem := value_problem("string", [], text, pattern):
+                    raise BadInputs(f"input {param.name}: {problem}")
 
 
 def data_input(step: Step, tool: Tool, param: Parameter, src: DataInput,
@@ -280,10 +287,10 @@ def caller_read(where: str, url: object, reader: Reader | None) -> str:
     return key
 
 
-def task_inputs(step: Step, tool: Tool, values: dict[str, Scalar | None],
+def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
                 data: Mapping[tuple[str, str], DataSource | DataType] | None = None, reader: Reader | None = None,
                 input_types: Mapping[str, str] | None = None, linked: Mapping[tuple[str, str], str] | None = None
-                ) -> tuple[dict[str, Scalar | None], dict[str, dict], list[str]]:
+                ) -> tuple[dict[str, ParamValue | None], dict[str, dict], list[str]]:
     """Where each of the tool's inputs comes from, for one step.
 
     Returns (scalars, artifacts, reads):
@@ -296,7 +303,7 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, Scalar | None],
     `dataset` pipeline input (whose value the caller's service checked as one), never from any other.
     `linked`: (step, output) -> the key of an earlier step's output that a dataset parameter reads in place.
     """
-    scalars: dict[str, Scalar | None] = {}
+    scalars: dict[str, ParamValue | None] = {}
     artifacts: dict[str, dict] = {}
     reads: list[str] = []
     where = f"step {step.name}"
@@ -499,7 +506,7 @@ def in_place_links(pipeline: Pipeline, tools: Mapping[tuple[str, str], Tool]) ->
     return found
 
 
-def container_template(step: Step, tool: Tool, scalars: dict[str, Scalar | None], staged: Iterable[str],
+def container_template(step: Step, tool: Tool, scalars: dict[str, ParamValue | None], staged: Iterable[str],
                        entrypoint: Entrypoint | None, archives: Mapping[str, str] | None = None,
                        reader: Reader | None = None, reads: Iterable[str] = (),
                        linked: Mapping[str, str] | None = None, in_place: Iterable[str] = (),
@@ -568,14 +575,16 @@ NO_KEY = object()
 InputKey = Callable[[str], "tuple[str, str, str] | None"]
 
 
-def memo_value(param: Parameter, value: Scalar | None) -> Scalar | None:
+def memo_value(param: Parameter, value: ParamValue | None) -> ParamValue | None:
     """A value as the tool hears it: an int on a float parameter is that float (fill writes 1 and 1.0 alike)."""
+    if isinstance(value, list):
+        return [memo_value(param, item) for item in value]
     if param.type == "float" and isinstance(value, int) and not isinstance(value, bool):
         return float(value)
     return value
 
 
-def memo_input(param: Parameter, src: object, values: Mapping[str, Scalar | None], keys: Mapping[str, str],
+def memo_input(param: Parameter, src: object, values: Mapping[str, ParamValue | None], keys: Mapping[str, str],
                input_key: InputKey | None) -> object:
     """What one input parameter contributes to its step's memo key, or NO_KEY when it makes the step keyless. An
     s3:// input naming a whole output counts as a link to it (the same bytes, the same entry); a file inside
@@ -599,7 +608,7 @@ def memo_input(param: Parameter, src: object, values: Mapping[str, Scalar | None
     return {"value": memo_value(param, param.default)}
 
 
-def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Scalar],
+def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, ParamValue],
               input_key: InputKey | None = None) -> dict[str, str]:
     """Step name -> its memo key (hydrowf-core design user-data.md 8.1), for the steps that have one: the
     sha256 of a canonical JSON of the tool's id@version, each input (its resolved value; a data source's
@@ -725,7 +734,7 @@ def reused(step: Step, hits: Mapping[str, Mapping[str, EntryRef]]) -> Step:
     return step.model_copy(update={"inputs": inputs})
 
 
-def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Scalar],
+def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, ParamValue],
            entrypoint: Entrypoint | None = None, name: str | None = None,
            labels: Mapping[str, str] | None = None, keep_days: int | None = None,
            reader: Reader | None = None, owner: str | None = None, keep: Iterable[str] = (),
@@ -816,7 +825,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Sc
         scalars, artifacts, step_reads = task_inputs(step, tool, values, data, reader, input_types, linked)
         ours = f"s3://{reader.bucket}/" if reader else ""
         if step_reads and any(isinstance(v, str) and v.startswith("s3://") and not v.startswith(ours)
-                              for v in scalars.values()):
+                              for x in scalars.values() for v in (x if isinstance(x, list) else [x])):
             # the step's S3 endpoint and keys are ours: an external s3:// source would go to our endpoint
             raise UnsupportedForArgo(f"step {step_name}: a step that reads our bucket in place can't also read "
                                      "another s3:// bucket")
