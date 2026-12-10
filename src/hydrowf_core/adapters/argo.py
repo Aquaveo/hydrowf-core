@@ -62,7 +62,8 @@ from dataclasses import dataclass, field
 from pydantic import TypeAdapter, ValidationError
 
 from hydrowf_core.models.entries import (MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
-                                         DataInput, DataSource, DataType, Entry, EntryRef, ExternalStorage, JobName,
+                                         ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef, ExternalStorage,
+                                         JobName,
                                          Link, ParamValue, Parameter, Pipeline, PipelineInput, StacStorage, Step, Tool,
                                          Value, chosen_format, datatype_patterns, fill, format_name, input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
@@ -82,6 +83,17 @@ Entrypoint = Callable[[str], "list[str] | None"]
 
 class UnsupportedForArgo(ValueError):
     """The pipeline uses something this adapter can't run yet."""
+
+
+def refuse_configs(pipeline: Pipeline, tools: Mapping[tuple[str, str], Tool]) -> None:
+    """UnsupportedForArgo when the pipeline feeds a config parameter, or has a config source anywhere: the runtime
+    doesn't write config files yet. shortcut: refuse until the config file and its memo key land (task 3 of
+    design configs.md)."""
+    fed = [f"{step.name}.{name}" for step in pipeline.steps for name, src in step.inputs.items()
+           if isinstance(src, ConfigInput) or ((tool := tools.get(step.tool.key()))
+                                               and any(p.name == name and p.type == "config" for p in tool.inputs))]
+    if fed or any(p.type == "config" for p in pipeline.inputs):
+        raise UnsupportedForArgo(f"config parameters don't run on Argo yet ({', '.join(fed) or 'pipeline inputs'})")
 
 
 LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?")   # Kubernetes' rule
@@ -619,6 +631,7 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
     say. BadInputs for inputs render would refuse."""
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
+    refuse_configs(pipeline, tools)
     latest = latest_datatypes(entries)
     values = pipeline_values(pipeline, inputs)
     check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
@@ -792,6 +805,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         raise ValueError(f"{', '.join(reserved)}: render() sets these labels itself")
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
+    refuse_configs(pipeline, tools)
     archives = output_archives(entries)
     data = {(x.id, x.version): x for x in entries if isinstance(x, (DataSource, DataType))}
     values = pipeline_values(pipeline, inputs)

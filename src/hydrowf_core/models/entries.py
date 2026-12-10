@@ -1,9 +1,11 @@
 """hydrowf entry models (design sketch, pydantic v2).
 
-Four kinds of entry live in one registry:
+Six kinds of entry live in one registry:
 - Tool: compute (image + args + typed parameters)
 - DataType: the shape of some data (how every copy is stored); what tool parameters name
 - DataSource: one copy of a datatype, at one place (our bucket, someone else's URL, Iceberg tables)
+- ConfigSchema: the rules for some settings (a JSON Schema); what config parameters name
+- Config: one JSON object a schema accepts, handed to a tool as a file (design configs.md)
 - Pipeline: steps of tools wired together
 
 A Parameter of type file/directory/dataset names the datatype it carries, so the canvas only connects
@@ -17,7 +19,9 @@ data source's bytes are; tools by the tool-authors group).
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+from contextvars import ContextVar
 from collections.abc import Iterable, Mapping
 from enum import Enum
 from functools import lru_cache
@@ -25,9 +29,11 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Union
 from urllib.parse import urlsplit
 
-from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
-                      model_validator)
+import jsonschema
+from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter,
+                      ValidationError, model_validator)
 from pydantic_core import SchemaError
+from referencing import Registry
 
 # An entry id is <namespace>/<name> (design namespaces.md): the namespace is its owner, a Keycloak username,
 # a top-level group, or `hydrowf` (the platform); the name is [a-z0-9.-], at most 63, starting and ending with
@@ -424,6 +430,7 @@ Scalar = Union[str, int, float, bool]
 # what an input may hold: a scalar, or a list of them for a `many` parameter
 ParamValue = Union[Scalar, list[Scalar]]
 MAX_ITEMS = 32                            # a `many` parameter's values: 1 to MAX_ITEMS items
+MAX_SCHEMAS = 8                           # the schema versions one config parameter accepts
 LIST_TYPES = ("string", "enum", "int", "float")   # the types a `many` parameter may have
 
 # Python types a constant may have for each scalar parameter type (bool is an int in Python: keep it apart).
@@ -544,8 +551,12 @@ class Parameter(Strict):
     the tool reads in place; nothing is copied.
     """
     name: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]
-    type: Literal["string", "int", "float", "boolean", "enum", "file", "directory", "dataset"]
+    type: Literal["string", "int", "float", "boolean", "enum", "file", "directory", "dataset", "config"]
     data: EntryId | None = None            # file/directory/dataset: the datatype this parameter carries
+    # config: the schema versions it accepts (pinned, 1 to MAX_SCHEMAS), and how the file the tool reads is
+    # written (None: json). The tool reads the config as a file at `path` (default inputs/<name>.json or .yaml).
+    schemas: Annotated[list[EntryRef], Field(max_length=MAX_SCHEMAS)] = []
+    file_format: Literal["json", "yaml"] | None = None
     # file/directory outputs that can be written in several formats: the datatypes, the first is the
     # default. Instead of `data`. A pipeline step picks one (Step.formats); the tool reads the choice
     # from {<name>_format}.
@@ -560,7 +571,7 @@ class Parameter(Strict):
     # args only as a whole word ("{models}"), which becomes one word per item. (Not `list`: it would shadow
     # the builtin in this class's postponed annotations.)
     many: bool = False
-    path: RelPath | None = None           # file/directory: may use {input} placeholders
+    path: RelPath | None = None           # file/directory/config: may use {input} placeholders
     description: str = ""
 
     @property
@@ -591,8 +602,9 @@ class Parameter(Strict):
             raise ValueError(f"parameter {self.name}: only {', '.join(LIST_TYPES)} parameters take `many`")
         if (self.type == "enum") != bool(self.symbols):
             raise ValueError(f"parameter {self.name}: `symbols` goes with type enum, and only with it")
-        if self.path is not None and self.type not in ("file", "directory"):
-            raise ValueError(f"parameter {self.name}: only file/directory parameters have a `path`")
+        if self.path is not None and self.type not in ("file", "directory", "config"):
+            raise ValueError(f"parameter {self.name}: only file/directory/config parameters have a `path`")
+        self._check_config()
         if self.pattern is not None:
             if self.type not in ("string", *DATA_TYPES):
                 raise ValueError(f"parameter {self.name}: only string, file, directory and dataset parameters "
@@ -604,6 +616,22 @@ class Parameter(Strict):
             if problem:
                 raise ValueError(f"parameter {self.name}: default {problem}")
         return self
+
+    def _check_config(self) -> None:
+        """A config parameter lists the schema versions it accepts and nothing a value-carrying parameter has."""
+        if self.type != "config":
+            if self.schemas or self.file_format is not None:
+                raise ValueError(f"parameter {self.name}: only config parameters have `schemas` and `file_format`")
+            return
+        if not self.schemas:
+            raise ValueError(f"parameter {self.name}: a config parameter lists the schema versions it accepts "
+                             "(`schemas`)")
+        if len({ref.key() for ref in self.schemas}) != len(self.schemas):
+            raise ValueError(f"parameter {self.name}: `schemas` lists a schema version twice")
+        given = [name for name in ("data", "formats", "symbols", "pattern", "default", "many")
+                 if getattr(self, name) not in (None, [], False)]
+        if given:
+            raise ValueError(f"parameter {self.name}: a config parameter has no {', '.join(given)}")
 
 
 class ArgGroup(Strict):
@@ -644,6 +672,8 @@ class Tool(EntryBase):
             if name in inputs:
                 raise ValueError(f"input {name!r}: the name is reserved for the runtime")
         for param in self.outputs:
+            if param.type == "config":
+                raise ValueError(f"output {param.name}: only inputs are config parameters")
             if param.pattern is not None:          # a value is checked when it's given: an output never is
                 raise ValueError(f"output {param.name}: only inputs have a `pattern`")
             if param.many:
@@ -742,6 +772,263 @@ def words(text: str, values: dict[str, ParamValue | None]) -> list[str]:
     return [fill(text, values)]
 
 
+# ------------------------------------------------------------------ schemas and configs (design configs.md)
+
+MAX_SCHEMA_BYTES = 64 * 1024              # a schema's json_schema, as JSON
+MAX_CONFIG_BYTES = 256 * 1024             # a config's value, as JSON: the runtime writes it into the run's workflow
+MAX_JSON_DEPTH = 32
+MAX_SCHEMA_PATTERNS = 64                  # under searching's cache, so validating never rebuilds a pattern
+# the work one validation may do, in steps (_counted): a schema and a value, each bounded, can still multiply
+# ($ref fan-out, anyOf under additionalProperties, a long `required` on every item of a long list)
+MAX_STEPS = 200_000
+MAX_CONFIG_PROBLEMS = 20                  # a config's problems listed, then "and N more"
+MAX_MESSAGE = 200                         # characters of one problem (jsonschema repeats the whole value)
+DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
+# keywords a schema may not use, and why (design configs.md 2.1)
+REFUSED_KEYWORDS = {
+    "$id": "a schema's $refs point into its own $defs", "$anchor": "a schema's $refs point into its own $defs",
+    "$dynamicRef": "a schema's $refs point into its own $defs",
+    "$dynamicAnchor": "a schema's $refs point into its own $defs",
+    "patternProperties": "jsonschema matches its keys with Python's re; use propertyNames with a pattern",
+    "unevaluatedProperties": "jsonschema walks the schema again for it, outside the step budget",
+    "unevaluatedItems": "jsonschema walks the schema again for it, outside the step budget",
+    "uniqueItems": "it compares every item with every other",
+    # earlier drafts' keywords: 2020-12 doesn't apply them, so nothing is checked inside them
+    "dependencies": "a draft-07 keyword: use dependentRequired or dependentSchemas",
+    "definitions": "a draft-07 keyword: use $defs", "$recursiveRef": "a 2019-09 keyword",
+    "$recursiveAnchor": "a 2019-09 keyword",
+}
+MAX_TYPES = 7                             # JSON Schema's types; the meta-schema compares a `type` list's items pairwise
+MAX_REF_CHAIN = 32                        # $defs reached through $defs: each one is stack frames in jsonschema
+INSTANCE_LOOPS = ("additionalProperties", "contains", "items", "propertyNames")   # keywords that loop over the value
+DEEP_VALUES = ("const", "enum")           # keywords that compare their whole value with the config's
+DEF_REF = re.compile(r"#/\$defs/([A-Za-z0-9_.-]{1,64})")
+# 2020-12's applicators: where a schema holds schemas (not data, as in const, enum, default or examples)
+SUBSCHEMA = ("additionalProperties", "contains", "contentSchema", "else", "if", "items", "not", "propertyNames",
+             "then")
+SUBSCHEMA_MAPS = ("$defs", "dependentSchemas", "properties")
+SUBSCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
+
+
+def json_depth(value: object) -> int:
+    """How many levels deep `value` (parsed JSON) is: a scalar is 1, {"a": 1} is 2. Stops counting past
+    MAX_JSON_DEPTH (without recursion, so a deeply nested value can't exhaust the stack)."""
+    deepest, stack = 0, [(value, 1)]
+    while stack and deepest <= MAX_JSON_DEPTH:
+        item, level = stack.pop()
+        deepest = max(deepest, level)
+        children = item.values() if isinstance(item, dict) else item if isinstance(item, list) else ()
+        stack.extend((child, level + 1) for child in children)
+    return deepest
+
+
+def json_problem(value: object, limit: int) -> str | None:
+    """Why `value` (parsed JSON) is too big to store: more than MAX_JSON_DEPTH levels, or `limit` bytes as JSON."""
+    if json_depth(value) > MAX_JSON_DEPTH:            # first: json.dumps recurses
+        return f"more than {MAX_JSON_DEPTH} levels deep"
+    size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
+    if size > limit:
+        return f"{size} bytes as JSON: at most {limit}"
+    try:
+        json.dumps(value, allow_nan=False)           # NaN and Infinity: strict parsers and jsonb refuse them
+    except ValueError:
+        return "not JSON: it holds NaN or Infinity"
+    return None
+
+
+def short(text: str) -> str:
+    return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE - 1] + "…"
+
+
+@lru_cache(maxsize=256)
+def searching(pattern: str) -> TypeAdapter:
+    """pydantic's check that a string contains a match of `pattern`: JSON Schema's `pattern` (unanchored), on
+    Rust's regex engine, in time linear in the value."""
+    return TypeAdapter(Annotated[str, Field(pattern=pattern)])
+
+
+def _pattern(validator, pattern: str, instance: object, schema: dict):
+    """JSON Schema's `pattern` keyword on Rust's engine, not Python's re (whose backtracking a crafted pattern and
+    value can make take minutes). shortcut: Rust's \\d and \\w also take other scripts' digits and letters,
+    where JSON Schema's are ASCII; upgrade if a schema's pattern must refuse them."""
+    if validator.is_type(instance, "string"):
+        try:
+            searching(pattern).validate_python(instance)
+        except ValidationError:
+            yield jsonschema.ValidationError(short(f"{instance!r} does not match {pattern!r}"))
+
+
+class TooManySteps(Exception):
+    """A validation took more than MAX_STEPS keyword checks."""
+
+
+_steps_left: ContextVar[int] = ContextVar("steps_left", default=MAX_STEPS)
+
+
+def _charge(steps: int) -> None:
+    left = _steps_left.get() - steps
+    if left < 0:
+        raise TooManySteps
+    _steps_left.set(left)
+
+
+def _size(item: object) -> int:
+    return len(item) if isinstance(item, (dict, list)) else 0
+
+
+def _nodes(item: object) -> int:
+    """Every value inside `item`, at any depth, itself included (the walk costs what it charges)."""
+    count, stack = 0, [item]
+    while stack:
+        node = stack.pop()
+        count += 1
+        stack.extend(node.values() if isinstance(node, dict) else node if isinstance(node, list) else ())
+    return count
+
+
+def _counted(keyword: str, check):
+    """`check` (a jsonschema keyword function) charging the validation's MAX_STEPS for the work it does: one step,
+    plus one per entry of the keyword's value (`required` and `properties` loop over it), or per value at any depth
+    for const and enum (they compare it whole), plus one per entry of the config's part for the keywords that loop
+    over it (INSTANCE_LOOPS), plus a step per 64 characters of a string a pattern scans, plus each error it yields,
+    by the size of its message (jsonschema writes the whole instance into some)."""
+    def counted(validator, value, instance, schema):
+        cost = 1 + (_nodes(value) if keyword in DEEP_VALUES else _size(value))
+        cost += _size(instance) if keyword in INSTANCE_LOOPS else 0
+        cost += len(instance) // 64 if keyword == "pattern" and isinstance(instance, str) else 0
+        _charge(cost)
+        for error in check(validator, value, instance, schema) or ():
+            _charge(1 + len(error.message) // 64)
+            yield error
+    return counted
+
+
+# the validator configs are checked with: draft 2020-12, patterns on Rust's engine, every keyword charged against
+# MAX_STEPS, `format` an annotation only (no format checker). Private: only config_problems sets the budget.
+_CONFIG_VALIDATOR = jsonschema.validators.extend(jsonschema.Draft202012Validator, {
+    keyword: _counted(keyword, check)
+    for keyword, check in {**jsonschema.Draft202012Validator.VALIDATORS, "pattern": _pattern}.items()})
+
+
+def schema_nodes(root: dict) -> list[dict]:
+    """Every schema object in `root`, itself included, through the applicators only."""
+    found, stack = [], [root]
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        inner = [node[k] for k in SUBSCHEMA if k in node]
+        inner += [s for k in SUBSCHEMA_MAPS if isinstance(node.get(k), dict) for s in node[k].values()]
+        inner += [s for k in SUBSCHEMA_LISTS if isinstance(node.get(k), list) for s in node[k]]
+        stack.extend(s for s in inner if isinstance(s, dict))      # true and false are schemas with nothing inside
+    return found
+
+
+def schema_problem(json_schema: dict) -> str | None:
+    """Why `json_schema` can't be a registry schema (design configs.md 2.1), or None: a valid draft 2020-12 schema
+    of a JSON object, none of REFUSED_KEYWORDS, every $ref "#/$defs/<name>" with no cycle among them, and at most
+    MAX_SCHEMA_PATTERNS patterns, each a registry pattern (pattern_problem)."""
+    if json_schema.get("$schema", DRAFT_2020_12) != DRAFT_2020_12:
+        return f"$schema is {json_schema['$schema']!r}: schemas are JSON Schema draft 2020-12 ({DRAFT_2020_12})"
+    if json_schema.get("type") != "object":
+        return "the top level says type: object (every config is a JSON object)"
+    for node in schema_nodes(json_schema):  # before the meta check, which these would make slow
+        if refused := next((k for k in REFUSED_KEYWORDS if k in node), None):
+            return f"{refused} is not allowed: {REFUSED_KEYWORDS[refused]}"
+        if isinstance(node.get("type"), list) and len(node["type"]) > MAX_TYPES:
+            return f"a type list names at most {MAX_TYPES} types"
+    try:      # first: the walk below relies on each keyword's type. No format checker: it compiles patterns with
+        # Python's re, which a crafted pattern overflows or recurses in; pattern_problem checks them on Rust's
+        _CONFIG_VALIDATOR.check_schema(json_schema, format_checker=None)
+    except jsonschema.SchemaError as err:
+        where = "/".join(str(part) for part in err.absolute_path) or "the top level"
+        return short(f"not a valid JSON Schema at {where}: {err.message}")
+    defs = json_schema.get("$defs", {})
+    patterns: set[str] = set()
+    for node in schema_nodes(json_schema):
+        if "$schema" in node and node is not json_schema:   # jsonschema would switch to its own validator there
+            return "$schema goes at the top level only"
+        if "$ref" in node and not ((m := DEF_REF.fullmatch(node["$ref"])) and m.group(1) in defs):
+            return short(f"$ref {node['$ref']!r}: a $ref names one of the schema's $defs, #/$defs/<name>")
+        if "pattern" in node:
+            patterns.add(node["pattern"])
+    if len(patterns) > MAX_SCHEMA_PATTERNS:             # before compiling any of them
+        return f"{len(patterns)} patterns: at most {MAX_SCHEMA_PATTERNS}"
+    for pattern in sorted(patterns):
+        if problem := pattern_problem(pattern):        # a long pattern shortened, so the reason still shows
+            shown = repr(pattern[:40] + "…") if len(pattern) > 40 else repr(pattern)
+            return short(problem.replace(repr(pattern), shown))
+    graph_refs = {name: {DEF_REF.fullmatch(n["$ref"]).group(1) for n in schema_nodes(body) if "$ref" in n}
+                  for name, body in defs.items() if isinstance(body, dict)}
+    graph = TopologicalSorter(graph_refs)
+    try:
+        order = list(graph.static_order())         # a def comes after the defs it refers to
+    except CycleError as err:
+        return f"$defs refer to each other in a cycle ({' -> '.join(err.args[1])}): a schema isn't recursive"
+    chain: dict[str, int] = {}
+    for name in order:
+        chain[name] = 1 + max((chain[ref] for ref in graph_refs.get(name, ())), default=0)
+        if chain[name] > MAX_REF_CHAIN:
+            return f"$defs refer through more than {MAX_REF_CHAIN} levels ({name})"
+    return None
+
+
+def config_problems(value: dict, json_schema: dict) -> list[str]:
+    """What is wrong with config `value` for `json_schema` (a schema schema_problem accepts), each problem with
+    where in the value it is: the first MAX_CONFIG_PROBLEMS found, in value order, then how many more. A validation
+    over MAX_STEPS, or one jsonschema fails at, is one problem."""
+    token = _steps_left.set(MAX_STEPS)
+    errors, more = [], 0
+    try:
+        for error in _CONFIG_VALIDATOR(json_schema, registry=Registry()).iter_errors(value):   # Registry: no fetches
+            if len(errors) < MAX_CONFIG_PROBLEMS:      # keep the first ones only: the rest are counted
+                errors.append(error)
+            else:
+                more += 1
+    except TooManySteps:
+        return [f"checking it took more than {MAX_STEPS} steps: the schema is too costly for a value this size"]
+    except Exception as err:                   # a schema problem schema_problem missed: say so, don't crash check()
+        return [short(f"the schema couldn't be applied ({type(err).__name__}: {err})")]
+    finally:
+        _steps_left.reset(token)
+    errors.sort(key=lambda err: [(0, part, "") if isinstance(part, int) else (1, 0, str(part))
+                                 for part in err.absolute_path])
+    problems = [short(f"{'/'.join(str(part) for part in err.absolute_path) or 'the top level'}: {err.message}")
+                for err in errors]
+    if more:
+        problems.append(f"and {more} more")
+    return problems
+
+
+class ConfigSchema(EntryBase):
+    """The rules for some settings: a JSON Schema (draft 2020-12) of a JSON object. A config follows one schema
+    version (Config.type); a config parameter lists the versions it accepts (Parameter.schemas). A schema has no
+    value; its configs have. design configs.md 2.1"""
+    kind: Literal["schema"] = "schema"
+    json_schema: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def check_json_schema(self) -> ConfigSchema:
+        if problem := json_problem(self.json_schema, MAX_SCHEMA_BYTES) or schema_problem(self.json_schema):
+            raise ValueError(f"schema {self.id}: {problem}")
+        return self
+
+
+class Config(EntryBase):
+    """One JSON object that schema `type` accepts: settings a tool reads as a file. Whether the schema accepts it
+    is a check across entries (registry.check), since it needs the schema. design configs.md 2.2"""
+    kind: Literal["config"] = "config"
+    type: EntryRef                         # the schema version it follows
+    value: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def check_value(self) -> Config:
+        if problem := json_problem(self.value, MAX_CONFIG_BYTES):
+            raise ValueError(f"config {self.id}: its value is {problem}")
+        if self.type.id == self.id:
+            raise ValueError(f"config {self.id}: its type is a schema, not itself")
+        return self
+
+
 # ------------------------------------------------------------------ pipelines
 
 # Where a step input gets its value. Exactly one of these shapes (extra="forbid" keeps them apart).
@@ -762,7 +1049,11 @@ class DataInput(Strict):
     data: EntryRef                         # a registered data source (a copy of the parameter's datatype)
 
 
-Source = Union[Value, PipelineInput, Link, DataInput]
+class ConfigInput(Strict):
+    config: EntryRef                       # a registered config (its schema one the parameter accepts)
+
+
+Source = Union[Value, PipelineInput, Link, DataInput, ConfigInput]
 StepName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # also the Argo task name
 
 
@@ -868,5 +1159,5 @@ class Pipeline(EntryBase):
             raise ValueError(f"steps form a cycle: {' -> '.join(err.args[1])}") from None
 
 
-Entry = Annotated[Union[Tool, DataType, DataSource, Pipeline], Field(discriminator="kind")]
+Entry = Annotated[Union[Tool, DataType, DataSource, ConfigSchema, Config, Pipeline], Field(discriminator="kind")]
 ENTRIES = TypeAdapter(list[Entry])

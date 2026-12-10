@@ -27,6 +27,8 @@ def param_schema(param: Parameter) -> dict:
     match param:
         case Parameter(type="enum", symbols=symbols):
             schema = {"type": "string", "enum": list(symbols)}
+        case Parameter(type="config"):
+            raise UnsupportedForOgc(f"parameter {param.name}: config parameters aren't offered through OGC yet")
         case Parameter(type="file" | "directory" | "dataset"):     # a dataset: an s3:// key read in place
             schema = {"type": "string", "format": "uri", "pattern": S3_URI}
         case Parameter(type=t) if t in JSON_TYPES:
