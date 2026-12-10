@@ -292,6 +292,14 @@ def test_a_registered_config_is_written_as_a_file_the_tool_is_given():
     assert template["container"]["args"] == ["--settings", "/work/inputs/settings.json"]
 
 
+def test_a_run_records_the_configs_it_used():
+    _, workflow = render_step(SCHEMA, CONFIG, TOOL, pipeline({"config": CONFIG_REF}))
+    assert json.loads(workflow["metadata"]["annotations"]["hydrowf/configs"]) == {"s/settings": "alice/quick@0.1.0"}
+    run = pipeline({"input": "settings"}, [{**CONFIG_PARAM, "optional": True}])
+    _, workflow = render_step(SCHEMA, CONFIG, TOOL, run)                         # no config given: none recorded
+    assert "hydrowf/configs" not in workflow["metadata"]["annotations"]
+
+
 def test_a_yaml_parameter_gets_a_yaml_name_and_a_path_wins():
     yaml_tool = {**TOOL, "inputs": [{**CONFIG_PARAM, "file_format": "yaml"}]}
     template, _ = render_step(SCHEMA, CONFIG, yaml_tool, pipeline({"config": CONFIG_REF}))
