@@ -232,3 +232,16 @@ def test_a_step_that_reads_in_place_cannot_also_read_another_s3_bucket():
     entries = [x for x in entries if x.id != "hydrowf/nwm-retro"] + ENTRIES.validate_python([tool, external])
     with pytest.raises(UnsupportedForArgo, match="can't also read another s3:// bucket"):
         render(Pipeline.model_validate(raw), entries, {"ds": JOB_OUTPUT}, reader=READER)
+
+
+def test_a_list_item_cannot_point_a_step_that_reads_in_place_at_another_bucket():
+    pipeline, entries = caller_dataset_input()
+    tool = next(x for x in entries if x.id == "hydrowf/reader").model_dump(mode="json")
+    tool.update(id="hydrowf/reader4", args=["{src}", "{urls}"])
+    tool["inputs"].append({"name": "urls", "type": "string", "many": True})
+    raw = pipeline.model_dump(mode="json")
+    raw["steps"][0]["tool"] = {"id": "hydrowf/reader4", "version": "0.1.0"}
+    raw["steps"][0]["inputs"]["urls"] = {"value": ["a", "s3://other-bucket/x"]}
+    entries = entries + ENTRIES.validate_python([tool])
+    with pytest.raises(UnsupportedForArgo, match="can't also read another s3:// bucket"):
+        render(Pipeline.model_validate(raw), entries, {"ds": JOB_OUTPUT}, reader=READER)
