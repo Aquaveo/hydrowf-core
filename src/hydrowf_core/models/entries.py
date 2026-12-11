@@ -850,6 +850,15 @@ def json_problem(value: object, limit: int) -> str | None:
     return None
 
 
+def reason(err: jsonschema.ValidationError) -> str:
+    """jsonschema's message, with "it" for the value when the message starts with the whole value and wouldn't
+    fit ({...} has too many properties): the cut would keep the value and lose the reason."""
+    shown = repr(err.instance)
+    if len(err.message) > MAX_MESSAGE and err.message.startswith(shown):
+        return "it" + err.message[len(shown):]
+    return err.message
+
+
 def short(text: str) -> str:
     return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE - 1] + "…"
 
@@ -1006,7 +1015,7 @@ def config_problems(value: dict, json_schema: dict) -> list[str]:
         _steps_left.reset(token)
     errors.sort(key=lambda err: [(0, part, "") if isinstance(part, int) else (1, 0, str(part))
                                  for part in err.absolute_path])
-    problems = [short(f"{'/'.join(str(part) for part in err.absolute_path) or 'the top level'}: {err.message}")
+    problems = [short(f"{'/'.join(str(part) for part in err.absolute_path) or 'the top level'}: {reason(err)}")
                 for err in errors]
     if more:
         problems.append(f"and {more} more")
