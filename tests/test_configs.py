@@ -303,6 +303,13 @@ def test_a_registered_config_is_written_as_a_file_the_tool_is_given():
     assert template["container"]["args"] == ["--settings", "/work/inputs/settings.json"]
 
 
+def test_a_run_using_more_configs_than_a_produced_by_names_is_refused(monkeypatch):
+    from hydrowf_core.adapters import argo
+    monkeypatch.setattr(argo, "MAX_CONFIGS_USED", 0)
+    with pytest.raises(UnsupportedForArgo, match="the run uses 1 configs: at most 0"):
+        render_step(SCHEMA, CONFIG, TOOL, pipeline({"config": CONFIG_REF}))
+
+
 def test_a_run_records_the_configs_it_used():
     _, workflow = render_step(SCHEMA, CONFIG, TOOL, pipeline({"config": CONFIG_REF}))
     assert json.loads(workflow["metadata"]["annotations"]["hydrowf/configs"]) == {"s/settings": "alice/quick@0.1.0"}

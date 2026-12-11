@@ -64,6 +64,8 @@ class RunStatus:
     cached_outputs: dict[str, str] = field(default_factory=dict)
     # steps not run because only reused steps read from them (hydrowf/skipped)
     skipped: list[str] = field(default_factory=list)
+    # "<step>/<param>" -> the config it read, id@version (render()'s hydrowf/configs); {} without configs
+    configs: dict[str, str] = field(default_factory=dict)
     uid: str = ""                         # the Workflow object's uid (its step pods' controlling owner)
     # step -> (the name of the pod Argo made for it, that node's phase): what a pod claiming to be a step
     # must match (Argo's pod naming v2: <workflow>-<template>-<node id's hash>)
@@ -418,7 +420,7 @@ def run_status(wf: m.Workflow) -> RunStatus:
                   step_keys=step_keys_of(meta.annotations or {}), cached=cached_of(meta.annotations or {}),
                   cached_outputs=cached_outputs_of(meta.annotations or {}),
                   skipped=skipped_of(meta.annotations or {}),
-                  uid=meta.uid or "")
+                  configs=json_map(meta.annotations or {}, "hydrowf/configs"), uid=meta.uid or "")
     suspended = bool(wf.spec.suspend) and (status is None or status.phase not in FINISHED)
     if status is None:                                   # the controller hasn't picked it up yet
         return RunStatus(meta.name, "Pending", **common, suspended=suspended,

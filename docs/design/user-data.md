@@ -79,7 +79,8 @@ Two kinds of entry, like a model and its instances:
   visibility: public
   location: users/<sub>/runs/<job>/run/ngen-run/ngen-run.tgz
   produced_by: {job: <job id>, pipeline: {id: ngiab-simulation, version: 0.2.0},
-                step: run, output: ngen_run, key: <memo key>}
+                step: run, output: ngen_run, key: <memo key>,
+                configs: [{id: alice/my-lstm, version: 0.1.0}]}   # the run's configs (any step, run or reused)
 
 - kind: datatype
   id: nwm-retrospective-forcing

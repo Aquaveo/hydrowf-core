@@ -312,6 +312,17 @@ def test_a_run_with_an_unreadable_outputs_annotation_has_no_outputs(annotation):
     assert runtime(wf).outputs(NAME) == {}
 
 
+@pytest.mark.parametrize("annotation, configs", [
+    (json.dumps({"run/realization": "alice/cfe@0.1.0"}), {"run/realization": "alice/cfe@0.1.0"}),
+    (None, {}), ("not json", {}), ('{"run/realization": 1}', {}),
+], ids=["recorded", "missing", "not-json", "not-text"])
+def test_status_carries_the_configs_the_run_used(annotation, configs):
+    wf = copy.deepcopy(SUCCEEDED)
+    if annotation is not None:
+        wf["metadata"]["annotations"]["hydrowf/configs"] = annotation
+    assert runtime(wf).status(NAME).configs == configs
+
+
 def test_listed_and_not_yet_started_runs_carry_their_formats_too():
     wf = copy.deepcopy(SUCCEEDED)
     wf["metadata"]["annotations"]["hydrowf/formats"] = json.dumps({"run": "ngen-run@1.0.0"})

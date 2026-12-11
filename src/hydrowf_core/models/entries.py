@@ -368,14 +368,20 @@ JobName = Annotated[str, Field(pattern=r"^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$"
 MEMO_KEY = re.compile(r"[0-9a-f]{64}")             # a memo key: a sha256 (adapters/argo.py step_keys)
 
 
+MAX_CONFIGS_USED = 64                  # distinct configs one run may use: what a produced_by names
+
+
 class ProducedBy(Strict):
     """The job step that wrote a data source's bytes. Set by the service that ran the job, never by a client
-    (the registry takes it only from hydrowf-ogc). `key` is the step's memo key, when it has one."""
+    (the registry takes it only from hydrowf-ogc). `key` is the step's memo key, when it has one. `configs` are
+    the configs the whole run used, in steps run or reused (hydrowf/configs), not only this step's or those
+    before it: what the catalog says was made with a config."""
     job: JobName
     pipeline: EntryRef
     step: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # a StepName
     output: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]*$")]               # the tool's output parameter
     key: Annotated[str, Field(pattern=rf"^{MEMO_KEY.pattern}$")] | None = None   # sha256
+    configs: Annotated[list[EntryRef], Field(min_length=1, max_length=MAX_CONFIGS_USED)] | None = None   # None: none
 
 
 class DataSource(EntryBase):
