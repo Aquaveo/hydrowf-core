@@ -1084,6 +1084,8 @@ class ConfigInput(Strict):
 
 Source = Union[Value, PipelineInput, Link, DataInput, ConfigInput]
 StepName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # also the Argo task name
+# How a pipeline shows a data source or config it reads: plain text, no control characters, no space at either end
+Label = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$")]
 
 
 class Step(Strict):
@@ -1151,6 +1153,9 @@ class Pipeline(EntryBase):
     inputs: list[Parameter] = []               # what a run must provide
     outputs: dict[str, Link] = {}         # pipeline output name -> a step output
     steps: Annotated[list[Step], Field(min_length=1)]
+    # "id@version" of a data source or config a step reads -> its label in this pipeline. Display only: a new
+    # label is a new pipeline version, never a new data or config version, and no run or memo key reads it.
+    labels: dict[str, Label] = {}
 
     @model_validator(mode="after")
     def check_wiring(self) -> Pipeline:
@@ -1170,6 +1175,11 @@ class Pipeline(EntryBase):
         for out, link in self.outputs.items():
             if link.step not in names:
                 raise ValueError(f"pipeline output {out}: links to unknown step {link.step!r}")
+        read = {"@".join(ref.key()) for s in self.steps for src in s.inputs.values()
+                for ref in ([src.data] if isinstance(src, DataInput) else [src.config] if isinstance(src, ConfigInput) else [])}
+        for k in self.labels:
+            if k not in read:
+                raise ValueError(f"label {k!r}: no step reads that data source or config")
         self.order()                      # raises on a cycle
         return self
 

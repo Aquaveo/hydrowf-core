@@ -47,6 +47,34 @@ def test_bad_wiring_is_rejected(change, message):
         Pipeline.model_validate(p)
 
 
+# ---- labels: how the pipeline shows a data source or config it reads
+
+HF = "hydrowf/hydrofabric-v2.2@1.0.0"                     # the fixture's subset step reads it as {data}
+
+
+def test_a_label_names_a_source_a_step_reads_and_is_kept():
+    raw, p = registry()
+    p["labels"] = {HF: "CONUS hydrofabric · v2.2"}
+    assert Pipeline.model_validate(p).model_dump()["labels"] == {HF: "CONUS hydrofabric · v2.2"}
+    assert check(ENTRIES.validate_python(raw)) == []
+
+
+@pytest.mark.parametrize("labels, message", [
+    ({"hydrowf/hydrofabric-v2.2@9.9.9": "x"}, "no step reads that data source or config"),   # another version
+    ({"hydrowf/nwm-retrospective-3.0-forcing@1.0.0": "x"}, "no step reads"),               # registered, not read
+    ({"subset": "x"}, "no step reads"),                                                   # a step, not a source
+    ({HF: ""}, "at least 1 character"),
+    ({HF: "x" * 65}, "at most 64 characters"),
+    ({HF: " padded"}, "should match pattern"),
+    ({HF: "two\nlines"}, "should match pattern"),
+])
+def test_bad_labels_are_rejected(labels, message):
+    raw, p = registry()
+    p["labels"] = labels
+    with pytest.raises(ValidationError, match=message):
+        Pipeline.model_validate(p)
+
+
 @pytest.mark.parametrize("change", [
     lambda p: step(p, "subset")["inputs"].update(outlet={"step": "preprocess", "output": "ngen_run"}),   # a <-> b
     lambda p: step(p, "subset")["inputs"].update(feature={"step": "subset", "output": "region"}),    # self
