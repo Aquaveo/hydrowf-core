@@ -156,6 +156,20 @@ steps:
 
 A config source never feeds a non-config parameter.
 
+A pipeline may also give a data source or config it reads a **label**: how it is shown in this pipeline (the
+studio's canvas, run views), in place of the entry's title. Labels are keyed `id@version`, one per source:
+
+```yaml
+labels:
+  alice/lstm-realization@0.1.0: LSTM, 2017 water year
+  hydrowf/hydrofabric-v2.2@1.0.0: CONUS hydrofabric
+```
+
+A label is 1 to 64 characters of plain text on one line, no space at either end: control characters, line and
+paragraph separators, bidi overrides and U+FEFF are refused. Its key must be a `DataInput` or `ConfigInput` some
+step reads. Labels are display only: render, runs and memo keys never
+read them. Changing a label is a new pipeline version; changing the entry's title is a new version of the entry.
+
 At execute, a config pipeline input takes a reference to a registered config (its id and version). Its exact
 JSON shape in the OGC process description is task 5's. hydrowf-ogc checks that the config exists, is visible
 to the caller, and has one of the input's schemas before the job starts.

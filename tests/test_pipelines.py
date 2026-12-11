@@ -6,6 +6,7 @@ import yaml
 from pydantic import ValidationError
 
 from hydrowf_core.models import ENTRIES, Pipeline
+from hydrowf_core.adapters.argo import step_keys
 from hydrowf_core.registry import check
 
 RAW = yaml.safe_load((Path(__file__).parent / "fixtures" / "entries.yaml").read_text())
@@ -43,6 +44,58 @@ def test_order_puts_linked_steps_after_their_sources():
 def test_bad_wiring_is_rejected(change, message):
     raw, p = registry()
     change(p)
+    with pytest.raises(ValidationError, match=message):
+        Pipeline.model_validate(p)
+
+
+# ---- labels: how the pipeline shows a data source or config it reads
+
+HF = "hydrowf/hydrofabric-v2.2@1.0.0"                     # the fixture's subset step reads it as {data}
+
+
+@pytest.mark.parametrize("label", ["CONUS hydrofabric · v2.2", "x", "Río Grande 🌊", "a  b"])
+def test_a_label_names_a_source_a_step_reads_and_is_kept(label):
+    raw, p = registry()
+    p["labels"] = {HF: label}
+    assert Pipeline.model_validate(p).model_dump()["labels"] == {HF: label}
+    assert check(ENTRIES.validate_python(raw)) == []
+
+
+def test_a_config_a_step_reads_can_be_labelled():
+    raw, p = registry()
+    step(p, "subset")["inputs"]["settings"] = {"config": {"id": "alice/lstm-realization", "version": "0.1.0"}}
+    p["labels"] = {"alice/lstm-realization@0.1.0": "LSTM setup"}
+    assert Pipeline.model_validate(p).labels == {"alice/lstm-realization@0.1.0": "LSTM setup"}
+
+
+def test_labels_leave_memo_keys_unchanged():
+    raw, p = registry()
+    subset = step(p, "subset")["tool"]
+    for entry in raw:                                     # the fixture's tools aren't memoizable: no keys to compare
+        if entry["kind"] == "tool" and (entry["id"], entry["version"]) == (subset["id"], subset["version"]):
+            entry["memoizable"] = True
+    entries = ENTRIES.validate_python(raw)
+    inputs = {"outlet": "wb-1", "start": "2020-01-01", "end": "2020-02-01"}
+    plain = step_keys(Pipeline.model_validate(p), entries, inputs)
+    labelled = step_keys(Pipeline.model_validate({**p, "labels": {HF: "CONUS"}}), entries, inputs)
+    assert plain and "subset" in plain                     # the step reading the labelled source has a key
+    assert plain == labelled
+
+
+@pytest.mark.parametrize("labels, message", [
+    ({"hydrowf/hydrofabric-v2.2@9.9.9": "x"}, "no step reads that data source or config"),   # another version
+    ({"hydrowf/nwm-retrospective-3.0-forcing@1.0.0": "x"}, "no step reads"),               # registered, not read
+    ({"subset": "x"}, "no step reads"),                                                   # a step, not a source
+    ({HF: ""}, "at least 1 character"),
+    ({HF: "x" * 65}, "at most 64 characters"),
+    ({"x" * 137: "x"}, "at most 136 characters"),
+    *[({HF: bad}, "should match pattern") for bad in [
+        " padded", "padded ", "\tx", "\u00a0x", "x\u3000", "two\nlines", "a\x7fb", "a\x85b", "a\u2028b", "a\u202eb",
+        "\ufeffx", "a\u2066b"]],
+])
+def test_bad_labels_are_rejected(labels, message):
+    raw, p = registry()
+    p["labels"] = labels
     with pytest.raises(ValidationError, match=message):
         Pipeline.model_validate(p)
 

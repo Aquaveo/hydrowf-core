@@ -1084,6 +1084,12 @@ class ConfigInput(Strict):
 
 Source = Union[Value, PipelineInput, Link, DataInput, ConfigInput]
 StepName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # also the Argo task name
+# How a pipeline shows a data source or config it reads: plain text on one line, no space at either end. Refused
+# anywhere: C0/C1 controls, line and paragraph separators, bidi overrides and isolates (a label that displays as
+# something else), and U+FEFF (whitespace to JS's \s, not to Rust's or Python's: forms and service would differ).
+NOT_TEXT = r"\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff"
+Label = Annotated[str, Field(min_length=1, max_length=64,
+                             pattern=rf"^[^\s{NOT_TEXT}](?:[^{NOT_TEXT}]*[^\s{NOT_TEXT}])?$")]
 
 
 class Step(Strict):
@@ -1151,6 +1157,9 @@ class Pipeline(EntryBase):
     inputs: list[Parameter] = []               # what a run must provide
     outputs: dict[str, Link] = {}         # pipeline output name -> a step output
     steps: Annotated[list[Step], Field(min_length=1)]
+    # "id@version" of a data source or config a step reads -> its label in this pipeline. Display only: a new
+    # label is a new pipeline version, never a new data or config version, and no run or memo key reads it.
+    labels: dict[Annotated[str, Field(max_length=136)], Label] = {}      # 136: an EntryId, "@", a SemVer
 
     @model_validator(mode="after")
     def check_wiring(self) -> Pipeline:
@@ -1170,6 +1179,11 @@ class Pipeline(EntryBase):
         for out, link in self.outputs.items():
             if link.step not in names:
                 raise ValueError(f"pipeline output {out}: links to unknown step {link.step!r}")
+        read = {"@".join(src.data.key() if isinstance(src, DataInput) else src.config.key())
+                for s in self.steps for src in s.inputs.values() if isinstance(src, (DataInput, ConfigInput))}
+        for k in self.labels:
+            if k not in read:
+                raise ValueError(f"label {k!r}: no step reads that data source or config")
         self.order()                      # raises on a cycle
         return self
 
