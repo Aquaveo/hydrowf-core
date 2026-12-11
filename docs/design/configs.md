@@ -165,8 +165,9 @@ labels:
   hydrowf/hydrofabric-v2.2@1.0.0: CONUS hydrofabric
 ```
 
-A label is 1 to 64 characters of plain text (no control characters, no space at either end), and its key must
-be a `DataInput` or `ConfigInput` some step reads. Labels are display only: render, runs and memo keys never
+A label is 1 to 64 characters of plain text on one line, no space at either end: control characters, line and
+paragraph separators, bidi overrides and U+FEFF are refused. Its key must be a `DataInput` or `ConfigInput` some
+step reads. Labels are display only: render, runs and memo keys never
 read them. Changing a label is a new pipeline version; changing the entry's title is a new version of the entry.
 
 At execute, a config pipeline input takes a reference to a registered config (its id and version). Its exact
