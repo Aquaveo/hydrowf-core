@@ -53,6 +53,10 @@ def values(tool, **given):
      r"\{run\} is only known when the run starts"),
     ({**TOOL, "files": {"{run}/marker": ""}}, r"files .*\{run\} is only known when the run starts"),
     ({**TOOL, "files": {"{nope}/marker": ""}}, r"files .*\{nope\} is not an input"),
+    # written into the template as they are: what Argo or Kubernetes would rewrite is refused
+    ({**TOOL, "files": {"run.py": "p.replace('{{id}}', i)"}}, r"files run.py: holds '\{\{', which Argo fills in"),
+    ({**TOOL, "files": {"run.sh": "echo $(date)"}}, r"files run.sh: holds '\$\(', which Kubernetes expands"),
+    ({**TOOL, "files": {"run.sh": "echo $$"}}, r"files run.sh: holds '\$\$', which Kubernetes turns into \$"),
 ])
 def test_invalid_tools_are_rejected(bad, message):
     with pytest.raises(ValidationError, match=message):
@@ -64,6 +68,7 @@ def test_invalid_tools_are_rejected(bad, message):
     {**TOOL, "inputs": [param("m", optional=True)], "args": [{"when": "m", "args": ["--m", "{m}"]}]},
     {**TOOL, "args": ["{workdir}/out", "{cpu}"]},                                           # no command: ENTRYPOINT
     {**TOOL, "args": ["--id", "{run}"], "env": {"RUN": "{run}"}},                           # {run}: args and env
+    {**TOOL, "files": {"run.py": 'ID = "{" "{id}" "}"; d = {"a": {"b": 1}}; s = "$HOME ${X}"'}},   # } } and $ alone
 ])
 def test_valid_tools_pass(good):
     ENTRIES.validate_python([good])

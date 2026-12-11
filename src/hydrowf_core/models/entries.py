@@ -740,8 +740,11 @@ class Tool(EntryBase):
         for param in self.inputs + self.outputs:
             if param.path:
                 check(param.path, f"{param.name} path", in_path=True)
-        for path in self.files:
+        for path, content in self.files.items():
             check(path, "files", in_path=True)
+            if found := next((text for text in REWRITTEN if text in content), None):
+                raise ValueError(f"files {path}: holds {found!r}, which {REWRITTEN[found]}, so the tool would read "
+                                 "something else; write it another way, e.g. split the string in two")
         if unused := sorted(choices.keys() - used):
             raise ValueError(f"outputs with formats must tell the tool which one to write: pass "
                              f"{', '.join(f'{{{name}}}' for name in unused)} in args (not only in a group) or env")
@@ -774,6 +777,13 @@ def words(text: str, values: dict[str, ParamValue | None]) -> list[str]:
     if whole and isinstance(value := values.get(whole.group(1)), list):
         return [word(item) for item in value]
     return [fill(text, values)]
+
+
+# What Argo or Kubernetes rewrites in a step template's text, a tool's `files` included (they are written into
+# the template as they are; a config's file escapes them instead, argo.config_file): Argo evaluates {{...}}, and
+# the env var Argo hands the template over in expands $(VAR) and turns $$ into $ (checked on kind, Argo v4.1.6).
+REWRITTEN = {"{{": "Argo fills in as a template", "$(": "Kubernetes expands as a variable",
+             "$$": "Kubernetes turns into $"}
 
 
 # ------------------------------------------------------------------ schemas and configs (design configs.md)
