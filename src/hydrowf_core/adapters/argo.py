@@ -67,7 +67,8 @@ from dataclasses import dataclass, field
 
 from pydantic import TypeAdapter, ValidationError
 
-from hydrowf_core.models.entries import (CONFIG_REF, MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX, USERS_PREFIX,
+from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIGS_USED, MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX,
+                                         USERS_PREFIX,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
                                          ExternalStorage, JobName, Link, ParamValue, Parameter, Pipeline, PipelineInput,
                                          StacStorage, Step, Tool,
@@ -966,6 +967,12 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     written = 0                                     # bytes of config files, all steps
     used_configs: dict[str, str] = {}               # "<step>/<param>" -> the config's id@version
     for step_name in pipeline.order():
+        if planned := tools.get(steps[step_name].tool.key()):   # run or reused: its configs made what the run has
+            for param in planned.inputs:
+                if param.type == "config" and (config := step_config(f"step {step_name}.{param.name}", param,
+                                                                     steps[step_name].inputs.get(param.name),
+                                                                     configs, chosen)):
+                    used_configs[f"{step_name}/{param.name}"] = f"{config.id}@{config.version}"
         if step_name in skipped:                    # reused, or only reused steps read it: not run
             continue
         step = reused(steps[step_name], hits)
@@ -998,10 +1005,6 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         deps = sorted({src.step for src in step.inputs.values() if isinstance(src, Link)})
         if deps:
             task["dependencies"] = deps
-        for param in tool.inputs:
-            if param.type == "config" and (config := step_config(step_name, param, step.inputs.get(param.name),
-                                                                 configs, chosen)):
-                used_configs[f"{step_name}/{param.name}"] = f"{config.id}@{config.version}"
         step_written = sum(len(src["raw"]["data"].encode()) for src in artifacts.values() if "raw" in src)
         if step_written and (size := env_size(template)) > MAX_STEP_TEMPLATE:     # its files and config included
             raise UnsupportedForArgo(f"step {step_name}: with its config files, the step comes to {size} bytes as "
@@ -1013,6 +1016,8 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         if passed:
             task["arguments"] = {"artifacts": [{"name": k8s_name(n), **src} for n, src in passed.items()]}
         tasks.append(task)
+    if len(set(used_configs.values())) > MAX_CONFIGS_USED:      # what its outputs' produced_by can name
+        raise UnsupportedForArgo(f"the run uses {len(set(used_configs.values()))} configs: at most {MAX_CONFIGS_USED}")
 
     outputs = {out: f"{link.step}/{k8s_name(link.output)}" for out, link in pipeline.outputs.items()
                if link.step not in hits}

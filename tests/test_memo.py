@@ -304,3 +304,26 @@ def test_an_all_reused_run_reads_as_done_with_no_steps():
                                                                 "type": "Suspend", "phase": "Succeeded"}}}
     status = runtime(workflow).status(JOB)
     assert (status.phase, status.steps, status.cached_outputs["cng"]) == ("Succeeded", {}, "alice/cng@1.0.0")
+
+
+def test_a_reused_steps_configs_are_recorded_too():
+    """Its configs made the output the run reuses: the run's hydrowf/configs names them though no pod runs it."""
+    from test_configs import CONFIG, CONFIG_PARAM, CONFIG_REF, SCHEMA
+
+    def with_settings(tool):
+        spec = tool.model_dump()
+        return Tool.model_validate({**spec, "inputs": [*spec["inputs"], {**CONFIG_PARAM, "optional": True}]})
+    tools = [with_settings(t) if isinstance(t, Tool) and t.id == "hydrowf/ngiab-preprocess" else t for t in ALL]
+    spec = PIPELINE.model_dump()
+    [step] = [s for s in spec["steps"] if s["name"] == "preprocess"]
+    step["inputs"]["settings"] = {"config": CONFIG_REF}
+    pipeline = Pipeline.model_validate(spec)
+    entries = [*tools, *ENTRIES.validate_python([SCHEMA, CONFIG])]
+    keys = step_keys(pipeline, entries, INPUTS, lambda url: HYDROFABRIC)
+    hit = hit_entry("preprocess", "ngen_run", "hydrowf/ngen-run", "alice/prep", key=keys["preprocess"],
+                    pipeline=pipeline)
+    workflow = render(pipeline, [*entries, hit], INPUTS, ENTRYPOINTS.get, name=JOB, owner=OWNER, memo_keys=keys,
+                      hits={"preprocess": {"ngen_run": ref(hit)}})
+    assert "preprocess" not in tasks(workflow)
+    assert json.loads(workflow["metadata"]["annotations"]["hydrowf/configs"]) == {
+        "preprocess/settings": "alice/quick@0.1.0"}

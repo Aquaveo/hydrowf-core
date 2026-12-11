@@ -139,6 +139,25 @@ RUN_KEY = "users/u1/runs/job-1/subset/region/region.gpkg"
 PRODUCED = {"job": "job-1", "pipeline": {"id": "hydrowf/p", "version": "0.1.0"}, "step": "subset", "output": "region"}
 
 
+LSTM = {"id": "hydrowf/lstm-realization", "version": "0.1.0"}
+
+
+def test_produced_by_names_the_configs_the_job_used_and_without_them_is_stored_as_before():
+    kept = copy.deepcopy(HOSTED) | {"location": RUN_KEY, "produced_by": PRODUCED | {"configs": [LSTM]}}
+    assert ENTRIES.validate_python([kept])[0].produced_by.configs[0].key() == ("hydrowf/lstm-realization", "0.1.0")
+    before = copy.deepcopy(HOSTED) | {"location": RUN_KEY, "produced_by": PRODUCED}
+    assert "configs" not in ENTRIES.validate_python([before])[0].produced_by.model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize("configs, problem", [([], "at least 1 item"), ([LSTM] * 65, "at most 64 items"),
+                                              (["hydrowf/lstm-realization@0.1.0"], "valid dictionary")],
+                         ids=["empty", "too many", "not a reference"])
+def test_produced_by_configs_are_one_to_64_references(configs, problem):
+    kept = copy.deepcopy(HOSTED) | {"location": RUN_KEY, "produced_by": PRODUCED | {"configs": configs}}
+    with pytest.raises(ValidationError, match=problem):
+        ENTRIES.validate_python([kept])
+
+
 def test_produced_by_maps_an_underscore_output_to_its_dashed_folder():
     kept = copy.deepcopy(HOSTED) | {"location": "users/u1/runs/job-1/run/ngen-run/ngen-run.tgz",
                                     "produced_by": PRODUCED | {"step": "run", "output": "ngen_run"}}
