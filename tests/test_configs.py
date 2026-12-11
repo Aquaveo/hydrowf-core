@@ -166,6 +166,17 @@ def test_problems_are_short_and_in_item_order():
     assert all(len(p) <= 200 for p in found)
 
 
+@pytest.mark.parametrize("rules, value, problem", [
+    ({"maxProperties": 2}, {f"k{n}": "v" * 50 for n in range(3)}, "x: it has too many properties"),
+    ({"type": "string"}, {"k": "v" * 300}, "x: it is not of type 'string'"),
+    ({"maxItems": 1}, ["v" * 300, "w"], "x: it is too long"),
+    ({"maxProperties": 1}, {"a": 1, "b": 2}, "x: {'a': 1, 'b': 2} has too many properties"),   # short: shown
+])
+def test_a_problem_with_a_long_value_keeps_its_reason(rules, value, problem):
+    rules = {"type": "object", "properties": {"x": rules}}
+    assert config_problems({"x": value}, schema(rules).json_schema) == [problem]
+
+
 def test_property_names_take_a_pattern_in_place_of_pattern_properties():
     rules = {"type": "object", "propertyNames": {"pattern": "^cat-[0-9]+$"},
              "additionalProperties": {"type": "integer"}}
