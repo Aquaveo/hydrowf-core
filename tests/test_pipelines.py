@@ -5,7 +5,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from hydrowf_core.models import ENTRIES, Pipeline
+from hydrowf_core.models import ENTRIES, Parameter, Pipeline
+from hydrowf_core.models.entries import Value
 from hydrowf_core.adapters.argo import step_keys
 from hydrowf_core.registry import check
 
@@ -151,3 +152,30 @@ def test_a_pipeline_default_must_fit_the_pattern_of_the_tool_param_it_feeds():
     assert check(ENTRIES.validate_python(raw)) == [
         "pipeline hydrowf/ngiab-simulation@0.1.0: step to-cng.configuration_name: pipeline input "
         "configuration_name's default 'ngiab_cfe_default' does not match [a-z]+"]
+
+
+# ---- values published in an entry reach a step's args as written, and a run's JSON record
+
+UNPUBLISHABLE = [("{{workflow.name}}", "string"), ("{{=sprig.env('HOME')}}", "string"), ("a $b", "string"),
+                 ("two\nlines", "string"), (float("nan"), "float"), (float("inf"), "float"),
+                 (["ok", "{{x}}"], "string"), ([1.0, float("nan")], "float"), ("a { b", "string"),
+                 ("a\tb", "string"), (float("-inf"), "float")]
+IDS = ["variable", "expression", "dollar", "newline", "nan", "infinity", "list-text", "list-number", "lone-brace",
+       "tab", "minus-infinity"]
+
+
+@pytest.mark.parametrize("value, kind", UNPUBLISHABLE, ids=IDS)
+def test_a_default_argo_or_json_cant_take_is_refused(value, kind):
+    with pytest.raises(ValidationError, match="finite number|can't hold"):
+        Parameter(name="x", type=kind, many=isinstance(value, list), default=value)
+
+
+@pytest.mark.parametrize("value, kind", UNPUBLISHABLE, ids=IDS)
+def test_a_step_value_argo_or_json_cant_take_is_refused(value, kind):
+    with pytest.raises(ValidationError, match="finite number|can't hold"):
+        Value(value=value)
+
+
+def test_ordinary_published_values_are_kept():
+    assert Parameter(name="x", type="string", default="ngiab_cfe (v2) #1, 50%").default == "ngiab_cfe (v2) #1, 50%"
+    assert Value(value=[0.5, -3.0, 1e300]).value == [0.5, -3.0, 1e300]
