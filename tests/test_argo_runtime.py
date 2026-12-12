@@ -327,7 +327,8 @@ def test_status_carries_the_configs_the_run_used(annotation, configs):
     ('{"feature": "gage-1", "models": ["nom", "cfe"], "graph": null, "n": 2}',
      {"feature": "gage-1", "models": ["nom", "cfe"], "graph": None, "n": 2}),
     (None, None), ("not json", None), ('["feature"]', None), ('{"x": {"nested": 1}}', None),
-], ids=["recorded", "missing", "not-json", "not-a-map", "not-a-value"])
+    ('{"x": [[1]]}', None), ('{"x": NaN}', None),
+], ids=["recorded", "missing", "not-json", "not-a-map", "not-a-value", "nested-list", "not-finite"])
 def test_status_carries_the_input_values_the_run_used(annotation, inputs):
     wf = copy.deepcopy(SUCCEEDED)
     if annotation is not None:

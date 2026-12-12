@@ -350,10 +350,14 @@ def cached_outputs_of(annotations: dict[str, str]) -> dict[str, str]:
     return found if all("@" in v for v in found.values()) else {}
 
 
+def refuse_constant(name: str) -> float:
+    raise ValueError(f"{name} is not a JSON number")
+
+
 def inputs_of(annotations: dict[str, str]) -> dict[str, ParamValue | None] | None:
     """hydrowf/inputs as {input: value}; None when it is missing or isn't that shape."""
     try:
-        found = json.loads(annotations["hydrowf/inputs"])
+        found = json.loads(annotations["hydrowf/inputs"], parse_constant=refuse_constant)   # no NaN, Infinity
     except (KeyError, ValueError):
         return None
     scalar = (str, int, float, bool, type(None))

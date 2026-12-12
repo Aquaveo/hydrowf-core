@@ -33,6 +33,14 @@ def test_a_run_records_its_input_values_unless_too_long_to(monkeypatch):
     assert "hydrowf/inputs" not in simulation()["metadata"]["annotations"]
 
 
+@pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=["nan", "infinity"])
+def test_a_number_json_cant_hold_is_refused(number):
+    pipeline = PIPELINES["hydrowf/ngiab-simulation"]
+    param = next(p for p in pipeline.inputs if p.type in ("float", "string"))
+    with pytest.raises(BadInputs, match="not a finite number"):
+        argo.pipeline_values(pipeline, {**INPUTS, param.name: number})
+
+
 def test_simulation_renders_the_expected_workflow():
     assert simulation() == yaml.safe_load((FIXTURES / "argo" / "ngiab-simulation.yaml").read_text())
 

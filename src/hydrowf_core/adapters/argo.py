@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -312,6 +313,8 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dic
         if isinstance(value, list) and (not param.many or len(value) > MAX_ITEMS):    # before any per-item work
             raise BadInputs(f"input {param.name}: {param_value_problem(param, value)}")
         texts = value if isinstance(value, list) else [value]
+        if any(isinstance(t, float) and not math.isfinite(t) for t in texts):     # JSON has no NaN or Infinity
+            raise BadInputs(f"input {param.name}: not a finite number")
         for text in texts if param.name in inputs else ():      # the caller's text; defaults are the registry's
             if not isinstance(text, str):
                 continue
