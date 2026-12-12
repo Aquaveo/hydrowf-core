@@ -82,9 +82,6 @@ from hydrowf_core.registry.validate import data_input_problem
 
 FILE_TYPES = ("file", "directory")
 RUN_NAME = "{{workflow.name}}"          # {run}: Argo puts the workflow's name here when the pod starts
-# Caller text may not hold what a later stage reads as its own syntax: Argo's {{...}} (expanded, and
-# expanded again, in args, env, paths and keys; there is no escape) and Kubernetes' $(VAR). Single
-# characters, not sequences: caller text is joined to registry text, which could complete them.
 MAX_KEEP_DAYS = 3650                    # ttlStrategy's seconds are an int32 in Argo: under 24855 days
 MAX_TEXT = 1024                         # before any registry pattern runs on it
 # hydrowf/inputs at most this long, or left out: Argo allows 256 KiB for all of a workflow's annotations

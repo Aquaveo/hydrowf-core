@@ -158,8 +158,10 @@ def test_a_pipeline_default_must_fit_the_pattern_of_the_tool_param_it_feeds():
 
 UNPUBLISHABLE = [("{{workflow.name}}", "string"), ("{{=sprig.env('HOME')}}", "string"), ("a $b", "string"),
                  ("two\nlines", "string"), (float("nan"), "float"), (float("inf"), "float"),
-                 (["ok", "{{x}}"], "string"), ([1.0, float("nan")], "float")]
-IDS = ["variable", "expression", "dollar", "newline", "nan", "infinity", "list-text", "list-number"]
+                 (["ok", "{{x}}"], "string"), ([1.0, float("nan")], "float"), ("a { b", "string"),
+                 ("a\tb", "string"), (float("-inf"), "float")]
+IDS = ["variable", "expression", "dollar", "newline", "nan", "infinity", "list-text", "list-number", "lone-brace",
+       "tab", "minus-infinity"]
 
 
 @pytest.mark.parametrize("value, kind", UNPUBLISHABLE, ids=IDS)

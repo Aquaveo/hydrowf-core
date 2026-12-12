@@ -441,7 +441,11 @@ Scalar = Union[str, int, float, bool]
 # what an input may hold: a scalar, or a list of them for a `many` parameter
 ParamValue = Union[Scalar, list[Scalar]]
 MAX_ITEMS = 32                            # a `many` parameter's values: 1 to MAX_ITEMS items
-TEMPLATE_SYNTAX = re.compile(r"[{}$\x00-\x1f]")        # and control characters (newlines in args)
+# A value (typed at run time, a default, a step's constant) may not hold what a later stage reads as its own
+# syntax: Argo's {{...}} (expanded, and expanded again, in args, env, paths and keys; there is no escape) and
+# Kubernetes' $(VAR), nor control characters (newlines in args). Single characters, not sequences: a value is
+# joined to tool text, which could complete them.
+TEMPLATE_SYNTAX = re.compile(r"[{}$\x00-\x1f]")
 MAX_SCHEMAS = 8                           # the schema versions one config parameter accepts
 LIST_TYPES = ("string", "enum", "int", "float")   # the types a `many` parameter may have
 
@@ -456,7 +460,7 @@ def published_value_problem(value: object) -> str | None:
         if isinstance(item, float) and not math.isfinite(item):
             return "is not a finite number"
         if isinstance(item, str) and TEMPLATE_SYNTAX.search(item):
-            return "can't hold {, }, $ or control characters (Argo would read them as templates)"
+            return "can't hold {, }, $ or control characters (Argo and Kubernetes would read them as templates)"
     return None
 
 
