@@ -7,7 +7,8 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, config_file, render, step_keys
+from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, config_file, config_label, render, step_keys
+from hydrowf_core.adapters.ogc import process_description
 from hydrowf_core.config_text import ConfigTextError, load_config_text
 from hydrowf_core.models import ENTRIES, Config, ConfigSchema, Parameter, Tool
 from hydrowf_core.models.entries import MAX_CONFIG_BYTES, MAX_JSON_DEPTH, MAX_STEPS, config_problems
@@ -442,3 +443,75 @@ def test_text_over_the_bound_is_refused_before_parsing():
 def test_entries_survive_a_dump_and_reload():
     entries = ENTRIES.validate_python([SCHEMA, CONFIG, TOOL, pipeline({"config": CONFIG_REF})])
     assert ENTRIES.validate_python([e.model_dump() for e in entries]) == entries
+
+
+# ------------------------------------------------------------------ default_from: an input named after the config
+
+LABEL_PATTERN = "[A-Za-z0-9][A-Za-z0-9_-]*"            # as TEEHR's configuration_name in ngiab-to-cng
+NAMED_TOOL = {**TOOL, "args": ["--settings", "{settings}", "--label", "{label}"],
+              "inputs": [CONFIG_PARAM, {"name": "label", "type": "string", "pattern": LABEL_PATTERN}]}
+LABEL = {"name": "label", "type": "string", "default_from": "settings"}
+
+
+def named(label=LABEL, settings=CONFIG_PARAM):
+    run = pipeline({"input": "settings"}, [settings, label])
+    run["steps"][0]["inputs"]["label"] = {"input": "label"}
+    return run
+
+
+def label_of(inputs, label=LABEL, settings=CONFIG_PARAM):
+    template, workflow = render_step(SCHEMA, CONFIG, NAMED_TOOL, named(label, settings), inputs=inputs)
+    args = template["container"]["args"]
+    return args[args.index("--label") + 1], json.loads(workflow["metadata"]["annotations"]["hydrowf/inputs"])["label"]
+
+
+def test_an_unset_input_is_named_after_the_chosen_config_and_recorded_so():
+    assert label_of({"settings": "alice/quick@0.1.0"}) == ("quick_0-1-0", "quick_0-1-0")
+
+
+def test_a_given_value_wins_over_the_configs_name():
+    assert label_of({"settings": "alice/quick@0.1.0", "label": "mine"}) == ("mine", "mine")
+
+
+def test_without_a_config_the_default_is_used_else_the_input_is_required():
+    optional = {**CONFIG_PARAM, "optional": True}
+    assert label_of({}, {**LABEL, "default": "plain"}, optional) == ("plain", "plain")
+    with pytest.raises(BadInputs, match="input label is required"):
+        label_of({}, LABEL, optional)
+
+
+@pytest.mark.parametrize("value, label", [("alice/quick@0.1.0", "quick_0-1-0"),
+                                          ("hydrowf/teehr.metrics@12.0.3", "teehr-metrics_12-0-3"),
+                                          ("alice/quick", None), (None, None)])
+def test_a_config_label_fits_a_strict_name_pattern(value, label):
+    assert config_label(value) == label
+    assert label is None or re.fullmatch(LABEL_PATTERN, label)
+
+
+@pytest.mark.parametrize("label, settings, message", [
+    ({**LABEL, "default_from": "nothing"}, CONFIG_PARAM, "'nothing' isn't one"),
+    ({**LABEL, "default_from": "label"}, CONFIG_PARAM, "'label' isn't one"),
+    (LABEL, {"name": "settings", "type": "string"}, "'settings' isn't one"),
+    ({**LABEL, "type": "int"}, CONFIG_PARAM, "only a single string parameter takes `default_from`"),
+    ({**LABEL, "many": True}, CONFIG_PARAM, "only a single string parameter takes `default_from`"),
+])
+def test_default_from_names_another_config_input_of_the_pipeline(label, settings, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ENTRIES.validate_python([named(label, settings)])
+
+
+def test_a_tool_parameter_never_takes_default_from():
+    with pytest.raises(ValidationError, match="only pipeline inputs take `default_from`"):
+        Tool.model_validate({**NAMED_TOOL, "inputs": [CONFIG_PARAM, LABEL]})
+
+
+def test_the_process_description_says_which_input_names_it():
+    entries = ENTRIES.validate_python([SCHEMA, CONFIG, NAMED_TOOL, named()])
+    label = process_description(entries[-1], entries)["inputs"]["label"]
+    assert label["x-hydrowf-default-from"] == "settings" and label["minOccurs"] == 0
+
+
+def test_a_label_the_tools_pattern_refuses_is_refused_like_a_given_value():
+    upper = {**NAMED_TOOL, "inputs": [CONFIG_PARAM, {"name": "label", "type": "string", "pattern": "[A-Z]+"}]}
+    with pytest.raises(BadInputs, match="input label"):
+        render_step(SCHEMA, CONFIG, upper, named(), inputs={"settings": "alice/quick@0.1.0"})

@@ -609,6 +609,9 @@ class Parameter(Strict):
     # the builtin in this class's postponed annotations.)
     many: bool = False
     path: RelPath | None = None           # file/directory/config: may use {input} placeholders
+    # pipeline inputs: when a run leaves this (single string) input unset, it is named after the config chosen
+    # for the config input named here (argo.config_label); a given value wins, `default` is the fallback
+    default_from: str | None = None
     description: str = ""
 
     @property
@@ -642,6 +645,8 @@ class Parameter(Strict):
         if self.path is not None and self.type not in ("file", "directory", "config"):
             raise ValueError(f"parameter {self.name}: only file/directory/config parameters have a `path`")
         self._check_config()
+        if self.default_from is not None and (self.type != "string" or self.many):
+            raise ValueError(f"parameter {self.name}: only a single string parameter takes `default_from`")
         if self.pattern is not None:
             if self.type not in ("string", *DATA_TYPES):
                 raise ValueError(f"parameter {self.name}: only string, file, directory and dataset parameters "
@@ -708,6 +713,9 @@ class Tool(EntryBase):
         for name in RUNTIME_NAMES:
             if name in inputs:
                 raise ValueError(f"input {name!r}: the name is reserved for the runtime")
+        for param in [*self.inputs, *self.outputs]:
+            if param.default_from is not None:      # a run's choice: a tool's inputs are filled by its pipeline
+                raise ValueError(f"parameter {param.name}: only pipeline inputs take `default_from`")
         for param in self.outputs:
             if param.type == "config":
                 raise ValueError(f"output {param.name}: only inputs are config parameters")
@@ -1213,9 +1221,16 @@ class Pipeline(EntryBase):
         if len(set(names)) != len(names):
             raise ValueError(f"step names must be unique: {sorted(n for n in set(names) if names.count(n) > 1)}")
         declared = {p.name for p in self.inputs}
+        by_name = {p.name: p for p in self.inputs}
         for param in self.inputs:
             if param.formats:
                 raise ValueError(f"pipeline input {param.name}: only tool outputs list `formats`")
+            if param.default_from is None:
+                continue
+            source = by_name.get(param.default_from)
+            if source is None or source is param or source.type != "config":
+                raise ValueError(f"pipeline input {param.name}: `default_from` names another input of this "
+                                 f"pipeline, a config input; {param.default_from!r} isn't one")
         for s in self.steps:
             for param, src in s.inputs.items():
                 if isinstance(src, PipelineInput) and src.input not in declared:

@@ -208,6 +208,8 @@ def held_problem(src: Value | PipelineInput | Link | DataInput | ConfigInput, na
         return f"{src.value!r}: must be {name!r}: the files in that folder name it"
     if isinstance(src, PipelineInput):
         upstream = pipeline_inputs[src.input]
+        if upstream.default_from is not None:
+            return f"pipeline input {src.input} is named after a config (default_from): it must be {name!r}"
         if upstream.default not in (None, name):
             return f"pipeline input {src.input}'s default {upstream.default!r}: must be {name!r}"
         if upstream.optional:

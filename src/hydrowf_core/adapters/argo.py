@@ -108,6 +108,13 @@ def config_key(value: object) -> tuple[str, str] | None:
     return (match.group(1), match.group(2)) if match else None
 
 
+def config_label(value: object) -> str | None:
+    """A config pipeline input's value as a name (default_from): "<name>_<version>", dots as dashes, which fits
+    [A-Za-z0-9][A-Za-z0-9_-]* (e.g. TEEHR's configuration_name); None when the value isn't a config's."""
+    key = config_key(value)
+    return None if key is None else f"{name_of(key[0])}_{key[1]}".replace(".", "-")
+
+
 def config_inputs(pipeline: Pipeline, values: Mapping[str, ParamValue | None],
                   entries: Iterable[Entry]) -> dict[str, Config]:
     """Config pipeline input name -> the config the run's value names, for the inputs that have one. BadInputs when
@@ -300,13 +307,17 @@ def s3_key(url: object) -> str:
 
 
 def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dict[str, ParamValue | None]:
-    """The run's value for every pipeline input (given, or the parameter's default); checks each one."""
+    """The run's value for every pipeline input (given, else the chosen config's label (default_from), else the
+    parameter's default); checks each one."""
     unknown = sorted(inputs.keys() - {p.name for p in pipeline.inputs})
     if unknown:
         raise BadInputs(f"{pipeline.id} has no inputs {unknown}")
     values: dict[str, ParamValue | None] = {}
     for param in pipeline.inputs:
-        value = inputs.get(param.name, param.default)
+        if param.name in inputs:                # given wins; then the chosen config's name; then the default
+            value = inputs[param.name]
+        else:
+            value = (param.default_from and config_label(inputs.get(param.default_from))) or param.default
         if isinstance(value, list) and (not param.many or len(value) > MAX_ITEMS):    # before any per-item work
             raise BadInputs(f"input {param.name}: {param_value_problem(param, value)}")
         texts = value if isinstance(value, list) else [value]
