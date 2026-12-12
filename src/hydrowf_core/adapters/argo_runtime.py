@@ -16,6 +16,7 @@ The bucket is the cluster's artifact repository bucket: Argo records only the ke
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -360,10 +361,11 @@ def inputs_of(annotations: dict[str, str]) -> dict[str, ParamValue | None] | Non
         found = json.loads(annotations["hydrowf/inputs"], parse_constant=refuse_constant)   # no NaN, Infinity
     except (KeyError, ValueError):
         return None
-    scalar = (str, int, float, bool, type(None))
+
+    def plain(v: object) -> bool:                  # 1e999 loads as inf: a JSON answer can't carry it back
+        return isinstance(v, (str, int, bool, type(None))) or (isinstance(v, float) and math.isfinite(v))
     if not isinstance(found, dict) or not all(
-            isinstance(v, scalar) or (isinstance(v, list) and all(isinstance(i, scalar) for i in v))
-            for v in found.values()):
+            plain(v) or (isinstance(v, list) and all(plain(i) for i in v)) for v in found.values()):
         return None
     return found
 
