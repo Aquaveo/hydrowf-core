@@ -13,6 +13,7 @@ metadata:
     hydrowf/formats: '{"run": "hydrowf/ngen-run@1.0.0", "cng": "hydrowf/ngen-cng@1.0.0"}'
     hydrowf/step-formats: '{"preprocess/ngen_run": "hydrowf/ngen-run@1.0.0", "run/ngen_run": "hydrowf/ngen-run@1.0.0", "to-cng/cng": "hydrowf/ngen-cng@1.0.0"}'
     hydrowf/keep: '[]'
+    hydrowf/inputs: '{"feature": "gage-01031510", "start_date": "2017-10-01", "end_date": "2019-09-30", "hydrofabric": "s3://hydrowf/inputs/hydrofabric/v2.2/conus_nextgen.gpkg", "hydrofabric_graph": null, "configuration_name": "ngiab_cfe_default"}'
 spec:
   entrypoint: main
   artifactGC: {strategy: OnWorkflowDeletion}     # deleting the run deletes its outputs

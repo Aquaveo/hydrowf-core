@@ -323,6 +323,18 @@ def test_status_carries_the_configs_the_run_used(annotation, configs):
     assert runtime(wf).status(NAME).configs == configs
 
 
+@pytest.mark.parametrize("annotation, inputs", [
+    ('{"feature": "gage-1", "models": ["nom", "cfe"], "graph": null, "n": 2}',
+     {"feature": "gage-1", "models": ["nom", "cfe"], "graph": None, "n": 2}),
+    (None, None), ("not json", None), ('["feature"]', None), ('{"x": {"nested": 1}}', None),
+], ids=["recorded", "missing", "not-json", "not-a-map", "not-a-value"])
+def test_status_carries_the_input_values_the_run_used(annotation, inputs):
+    wf = copy.deepcopy(SUCCEEDED)
+    if annotation is not None:
+        wf["metadata"]["annotations"]["hydrowf/inputs"] = annotation
+    assert runtime(wf).status(NAME).inputs == inputs
+
+
 def test_listed_and_not_yet_started_runs_carry_their_formats_too():
     wf = copy.deepcopy(SUCCEEDED)
     wf["metadata"]["annotations"]["hydrowf/formats"] = json.dumps({"run": "ngen-run@1.0.0"})

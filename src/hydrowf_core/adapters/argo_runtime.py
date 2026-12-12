@@ -25,7 +25,8 @@ from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
 from hydrowf_core.adapters.argo import check_labels
-from hydrowf_core.models.entries import ENTRY_ID, MEMO_KEY, k8s_name, name_of, namespace_of, plain_key_parts
+from hydrowf_core.models.entries import (ENTRY_ID, MEMO_KEY, ParamValue, k8s_name, name_of, namespace_of,
+                                         plain_key_parts)
 
 FINISHED = ("Succeeded", "Failed", "Error")
 DONE = ("Succeeded", "Skipped", "Omitted")          # step phases that count toward progress
@@ -66,6 +67,9 @@ class RunStatus:
     skipped: list[str] = field(default_factory=list)
     # "<step>/<param>" -> the config it read, id@version (render()'s hydrowf/configs); {} without configs
     configs: dict[str, str] = field(default_factory=dict)
+    # pipeline input -> the value the run used (render()'s hydrowf/inputs); None when not recorded (a run
+    # rendered before it, or values too long to record)
+    inputs: dict[str, ParamValue | None] | None = None
     uid: str = ""                         # the Workflow object's uid (its step pods' controlling owner)
     # step -> (the name of the pod Argo made for it, that node's phase): what a pod claiming to be a step
     # must match (Argo's pod naming v2: <workflow>-<template>-<node id's hash>)
@@ -346,6 +350,20 @@ def cached_outputs_of(annotations: dict[str, str]) -> dict[str, str]:
     return found if all("@" in v for v in found.values()) else {}
 
 
+def inputs_of(annotations: dict[str, str]) -> dict[str, ParamValue | None] | None:
+    """hydrowf/inputs as {input: value}; None when it is missing or isn't that shape."""
+    try:
+        found = json.loads(annotations["hydrowf/inputs"])
+    except (KeyError, ValueError):
+        return None
+    scalar = (str, int, float, bool, type(None))
+    if not isinstance(found, dict) or not all(
+            isinstance(v, scalar) or (isinstance(v, list) and all(isinstance(i, scalar) for i in v))
+            for v in found.values()):
+        return None
+    return found
+
+
 def keep_of(annotations: dict[str, str]) -> list[str] | None:
     """The hydrowf/keep annotation as ["<step>/<output>", ...]; None when it is missing (a run rendered
     before keep) or isn't that shape."""
@@ -420,7 +438,8 @@ def run_status(wf: m.Workflow) -> RunStatus:
                   step_keys=step_keys_of(meta.annotations or {}), cached=cached_of(meta.annotations or {}),
                   cached_outputs=cached_outputs_of(meta.annotations or {}),
                   skipped=skipped_of(meta.annotations or {}),
-                  configs=json_map(meta.annotations or {}, "hydrowf/configs"), uid=meta.uid or "")
+                  configs=json_map(meta.annotations or {}, "hydrowf/configs"),
+                  inputs=inputs_of(meta.annotations or {}), uid=meta.uid or "")
     suspended = bool(wf.spec.suspend) and (status is None or status.phase not in FINISHED)
     if status is None:                                   # the controller hasn't picked it up yet
         return RunStatus(meta.name, "Pending", **common, suspended=suspended,

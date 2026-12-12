@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 
 import pytest
 import yaml
 
+from hydrowf_core.adapters import argo
 from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources, step_keys
 from hydrowf_core.models import ENTRIES, DataType, Pipeline, Tool
 
@@ -22,6 +24,13 @@ def simulation(inputs=INPUTS, entrypoint=ENTRYPOINTS.get):
 
 def template(workflow, name):
     return next(t for t in workflow["spec"]["templates"] if t["name"] == name)
+
+
+def test_a_run_records_its_input_values_unless_too_long_to(monkeypatch):
+    recorded = json.loads(simulation()["metadata"]["annotations"]["hydrowf/inputs"])
+    assert recorded == {**INPUTS, "hydrofabric_graph": None, "configuration_name": "ngiab_cfe_default"}   # defaults too
+    monkeypatch.setattr(argo, "MAX_INPUTS_RECORD", 10)
+    assert "hydrowf/inputs" not in simulation()["metadata"]["annotations"]
 
 
 def test_simulation_renders_the_expected_workflow():
