@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 from contextvars import ContextVar
 from collections.abc import Iterable, Mapping
@@ -440,11 +441,23 @@ Scalar = Union[str, int, float, bool]
 # what an input may hold: a scalar, or a list of them for a `many` parameter
 ParamValue = Union[Scalar, list[Scalar]]
 MAX_ITEMS = 32                            # a `many` parameter's values: 1 to MAX_ITEMS items
+TEMPLATE_SYNTAX = re.compile(r"[{}$\x00-\x1f]")        # and control characters (newlines in args)
 MAX_SCHEMAS = 8                           # the schema versions one config parameter accepts
 LIST_TYPES = ("string", "enum", "int", "float")   # the types a `many` parameter may have
 
 # Python types a constant may have for each scalar parameter type (bool is an int in Python: keep it apart).
 VALUE_TYPES = {"string": (str,), "enum": (str,), "int": (int,), "float": (int, float), "boolean": (bool,)}
+
+
+def published_value_problem(value: object) -> str | None:
+    """Why a value published in an entry (a default, a step's constant) can't reach a run, or None. It goes into
+    a step's args as written, where Argo evaluates {{...}}, and a run's record is JSON, which has no NaN."""
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, float) and not math.isfinite(item):
+            return "is not a finite number"
+        if isinstance(item, str) and TEMPLATE_SYNTAX.search(item):
+            return "can't hold {, }, $ or control characters (Argo would read them as templates)"
+    return None
 
 
 @lru_cache(maxsize=256)
@@ -622,7 +635,7 @@ class Parameter(Strict):
             if problem := pattern_problem(self.pattern):
                 raise ValueError(f"parameter {self.name}: {problem}")
         if self.default is not None:
-            problem = param_value_problem(self, self.default)
+            problem = param_value_problem(self, self.default) or published_value_problem(self.default)
             if problem:
                 raise ValueError(f"parameter {self.name}: default {problem}")
         return self
@@ -1063,6 +1076,12 @@ class Config(EntryBase):
 # Where a step input gets its value. Exactly one of these shapes (extra="forbid" keeps them apart).
 class Value(Strict):
     value: str | int | float | bool | list[Scalar]   # a constant, fixed in the pipeline
+
+    @model_validator(mode="after")
+    def check_value(self) -> Value:
+        if problem := published_value_problem(self.value):
+            raise ValueError(f"value {problem}")
+        return self
 
 
 class PipelineInput(Strict):

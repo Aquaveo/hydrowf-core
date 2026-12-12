@@ -74,7 +74,7 @@ from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIGS_USED, MEMO_KEY,
                                          USERS_PREFIX,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
                                          ExternalStorage, JobName, Link, ParamValue, Parameter, Pipeline, PipelineInput,
-                                         StacStorage, Step, Tool,
+                                         StacStorage, Step, TEMPLATE_SYNTAX, Tool,
                                          Value, chosen_format, datatype_patterns, fill, format_name, input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
                                          param_value_problem, value_problem, MAX_ITEMS)
@@ -85,7 +85,6 @@ RUN_NAME = "{{workflow.name}}"          # {run}: Argo puts the workflow's name h
 # Caller text may not hold what a later stage reads as its own syntax: Argo's {{...}} (expanded, and
 # expanded again, in args, env, paths and keys; there is no escape) and Kubernetes' $(VAR). Single
 # characters, not sequences: caller text is joined to registry text, which could complete them.
-TEMPLATE_SYNTAX = re.compile(r"[{}$\x00-\x1f]")        # and control characters (newlines in args)
 MAX_KEEP_DAYS = 3650                    # ttlStrategy's seconds are an int32 in Argo: under 24855 days
 MAX_TEXT = 1024                         # before any registry pattern runs on it
 # hydrowf/inputs at most this long, or left out: Argo allows 256 KiB for all of a workflow's annotations
