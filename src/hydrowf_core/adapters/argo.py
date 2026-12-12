@@ -32,6 +32,8 @@ its argument list filled in (Tool.argv). File and directory parameters become Ar
   evaluates {{...}} anywhere in a workflow, raw artifacts included, {{=...}} as an expression. A step's memo key
   holds the sha256 of each config's value, and hydrowf/configs records which ones the run used (<step>/<param> ->
   id@version).
+- hydrowf/inputs records the run's value for every pipeline input (defaults applied, null for an optional one
+  not given), when that JSON is at most MAX_INPUTS_RECORD long: what a run used, read back by its owner.
 - an output is stored as files (archive: none), unless its datatype's storage says archive: tgz, in
   which case Argo packs it into one .tgz (its default), <output>.tgz. Files get an explicit key under
   the output's folder: a directory's ends in "/", because Argo's artifact GC deletes the files under a key
@@ -61,6 +63,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -85,6 +88,8 @@ RUN_NAME = "{{workflow.name}}"          # {run}: Argo puts the workflow's name h
 TEMPLATE_SYNTAX = re.compile(r"[{}$\x00-\x1f]")        # and control characters (newlines in args)
 MAX_KEEP_DAYS = 3650                    # ttlStrategy's seconds are an int32 in Argo: under 24855 days
 MAX_TEXT = 1024                         # before any registry pattern runs on it
+# hydrowf/inputs at most this long, or left out: Argo allows 256 KiB for all of a workflow's annotations
+MAX_INPUTS_RECORD = 64 * 1024
 MAX_CONFIG_FILES = 1024 * 1024          # a run's config files, all steps: etcd stores the workflow (~1.5 MiB)
 # a step's template as its pod gets it: Argo hands it over in one env var (Linux: 128 KiB a string); past that it
 # needs a ConfigMap its service account may not create (checked on kind: a 200 KB config never started).
@@ -308,6 +313,8 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dic
         if isinstance(value, list) and (not param.many or len(value) > MAX_ITEMS):    # before any per-item work
             raise BadInputs(f"input {param.name}: {param_value_problem(param, value)}")
         texts = value if isinstance(value, list) else [value]
+        if any(isinstance(t, float) and not math.isfinite(t) for t in texts):     # JSON has no NaN or Infinity
+            raise BadInputs(f"input {param.name}: not a finite number")
         for text in texts if param.name in inputs else ():      # the caller's text; defaults are the registry's
             if not isinstance(text, str):
                 continue
@@ -1023,6 +1030,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
                if link.step not in hits}
     formats = output_formats(pipeline, entries)
     main = {"name": "main", "dag": {"tasks": tasks}} if tasks else {"name": "main", "suspend": {"duration": "0"}}
+    used = json.dumps(values)
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Workflow",
@@ -1039,6 +1047,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
                 **({"hydrowf/reads": json.dumps(reads)} if reads else {}),   # step -> keys it reads in place
                 **({"hydrowf/step-keys": json.dumps(dict(memo_keys))} if memo_keys else {}),   # step -> memo key
                 **({"hydrowf/configs": json.dumps(used_configs)} if used_configs else {}),   # step/param -> config
+                **({"hydrowf/inputs": used} if len(used) <= MAX_INPUTS_RECORD else {}),     # input -> its value
                 # "<step>/<output>" -> the data source reused for it; pipeline output -> the same
                 **({"hydrowf/cached": json.dumps(plan.cached),
                     "hydrowf/cached-outputs": json.dumps(plan.cached_outputs),

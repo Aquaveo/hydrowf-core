@@ -1,10 +1,13 @@
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from hydrowf_core.adapters import argo
 from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources, step_keys
-from hydrowf_core.models import ENTRIES, DataType, Pipeline, Tool
+from hydrowf_core.models import ENTRIES, DataType, Parameter, Pipeline, Tool
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ENTRY_LIST = ENTRIES.validate_python(yaml.safe_load((FIXTURES / "entries.yaml").read_text()))
@@ -22,6 +25,22 @@ def simulation(inputs=INPUTS, entrypoint=ENTRYPOINTS.get):
 
 def template(workflow, name):
     return next(t for t in workflow["spec"]["templates"] if t["name"] == name)
+
+
+def test_a_run_records_its_input_values_unless_too_long_to(monkeypatch):
+    recorded = json.loads(simulation()["metadata"]["annotations"]["hydrowf/inputs"])
+    assert recorded == {**INPUTS, "hydrofabric_graph": None, "configuration_name": "ngiab_cfe_default"}   # defaults too
+    monkeypatch.setattr(argo, "MAX_INPUTS_RECORD", 10)
+    assert "hydrowf/inputs" not in simulation()["metadata"]["annotations"]
+
+
+@pytest.mark.parametrize("given", [{"ratio": float("nan")}, {"ratio": float("inf")}, {"ratios": [1.0, float("nan")]}],
+                         ids=["nan", "infinity", "in-a-list"])
+def test_a_number_json_cant_hold_is_refused(given):
+    floats = SimpleNamespace(id="a/b", inputs=[Parameter(name="ratio", type="float", optional=True),
+                                               Parameter(name="ratios", type="float", many=True, optional=True)])
+    with pytest.raises(BadInputs, match="not a finite number"):
+        argo.pipeline_values(floats, given)
 
 
 def test_simulation_renders_the_expected_workflow():
