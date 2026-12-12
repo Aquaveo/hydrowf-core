@@ -323,12 +323,22 @@ ExternalUrl = Annotated[str, Field(pattern=r"^(s3|https)://", max_length=2048), 
 TableName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*$", max_length=255)]
 
 
+class Holds(Strict):
+    """The one name a datatype's file or directory has wherever a tool reads it, for data whose own files name it
+    (an NGIAB run folder's config/<folder>_subset.gpkg): moved under another name, it no longer reads."""
+    kind: Literal["file", "directory"]
+    name: TableName                        # one path segment: no '/', no '..'
+
+
 class DataType(EntryBase):
     """The shape of some data: what every copy looks like and how it is stored. Tool parameters name datatypes
     (Parameter.data, Parameter.formats), so one tool runs on any copy. A datatype has no bytes; its copies are data
     sources (DataSource.type) and the outputs of runs."""
     kind: Literal["datatype"] = "datatype"
     storage: Storage
+    # the name its copies have in a tool's workdir; registry.check holds tool ports to it (holds_problems). Like
+    # `pattern`, the latest version's is the one checked (datatype_holds)
+    holds: Holds | None = None
     # a regex a pipeline input's value must match when it, or a tool parameter it feeds, carries this datatype
     # (the whole s3:// URL), and a data source of this version must match (its url, or its location key, which has
     # no bucket): say how the path ends, '.+\\.gpkg'. Step links aren't checked.
@@ -1142,24 +1152,37 @@ def datatype_patterns(entries: Iterable[Entry]) -> dict[str, str]:
     return {i: d.pattern for i, d in latest_datatypes(entries).items() if d.pattern}
 
 
+def datatype_holds(entries: Iterable[Entry]) -> dict[str, Holds]:
+    """{datatype id: what it holds} from each datatype's latest version (a parameter names its datatype by id)."""
+    return {i: d.holds for i, d in latest_datatypes(entries).items() if d.holds}
+
+
+def held_values(tool: Tool, holds_of: Mapping[str, Holds]) -> dict[str, str]:
+    """{input name: the one value it may take}: for a tool from before its datatype held a name, a port whose whole
+    path is "{p}" (holds_problems lets it through only when p's default is that name), so the folder keeps it."""
+    return {match.group(1): holds_of[d].name for p in tool.inputs + tool.outputs for d in p.choices
+            if d in holds_of and (match := PLACEHOLDER.fullmatch(p.path or ""))}
+
+
 def input_patterns(pipeline: Pipeline, param: Parameter, tools: Mapping[tuple[str, str], Tool],
-                   patterns_of: Mapping[str, str]) -> list[str]:
+                   patterns_of: Mapping[str, str], holds_of: Mapping[str, Holds] | None = None) -> list[str]:
     """Every pattern a value of pipeline input `param` must match, without repeats: its own and its datatype's,
-    then those of each tool parameter it feeds and their datatypes' (`patterns_of`: datatype_patterns)."""
+    then those of each tool parameter it feeds and their datatypes' (`patterns_of`: datatype_patterns), and the
+    one name a held_values parameter takes (`holds_of`: datatype_holds; a Holds name is [A-Za-z0-9_.-], and
+    only '.' is escaped: JSON Schema's ECMA regex refuses '\\-' under the u flag)."""
     found: list[str] = []
 
-    def add(p: Parameter) -> None:
-        for pattern in (p.pattern, *(patterns_of.get(d) for d in p.choices)):
-            if pattern and pattern not in found:
-                found.append(pattern)
-    add(param)
+    def add(*patterns: str | None) -> None:
+        found.extend(p for p in dict.fromkeys(patterns) if p and p not in found)
+    add(param.pattern, *(patterns_of.get(d) for d in param.choices))
     for step in pipeline.steps:
         tool = tools.get(step.tool.key())
         for name, src in step.inputs.items():
             if isinstance(src, PipelineInput) and src.input == param.name and tool is not None:
                 fed = next((p for p in tool.inputs if p.name == name), None)
                 if fed is not None:
-                    add(fed)
+                    held = held_values(tool, holds_of or {}).get(name)
+                    add(fed.pattern, *(patterns_of.get(d) for d in fed.choices), held and held.replace(".", r"\."))
     return found
 
 

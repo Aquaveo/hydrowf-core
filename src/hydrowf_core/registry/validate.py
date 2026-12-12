@@ -27,12 +27,13 @@ Returns a list of problems instead of raising on the first one, so a form can sh
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from hydrowf_core.models.entries import (Config, ConfigInput, ConfigSchema, DataInput, DataSource, DataType, Entry,
-                                         ExternalStorage, IcebergStorage, Link, Parameter, Pipeline, PipelineInput,
-                                         StacStorage, Step, Tool, Value, chosen_format, config_problems,
-                                         param_value_problem, semver, value_problem)
+                                         ExternalStorage, Holds, IcebergStorage, Link, Parameter, Pipeline,
+                                         PipelineInput, PLACEHOLDER, StacStorage, Step, Tool, Value, chosen_format,
+                                         config_problems, datatype_holds, held_values, param_value_problem, semver,
+                                         value_problem)
 
 
 def check(entries: Iterable[Entry]) -> list[str]:
@@ -41,6 +42,7 @@ def check(entries: Iterable[Entry]) -> list[str]:
     problems = [f"{k[0]}@{k[1]} is defined more than once"
                 for k in by_key if sum((x.id, x.version) == k for x in entries) > 1]
     datatype_ids = {entry.id for entry in entries if isinstance(entry, DataType)}
+    holds_of = datatype_holds(entries)
     for entry in entries:
         if isinstance(entry, Tool):
             for param in entry.inputs + entry.outputs:
@@ -49,6 +51,7 @@ def check(entries: Iterable[Entry]) -> list[str]:
                         problems.append(f"tool {entry.id}@{entry.version}: parameter {param.name}: "
                                         f"{data!r} is not a registered datatype")
             problems += schemas_problems(f"tool {entry.id}@{entry.version}", entry.inputs, by_key)
+            problems += holds_problems(entry, holds_of)
         elif isinstance(entry, Config):
             problem = config_problem(entry, by_key)
             if problem:
@@ -59,6 +62,31 @@ def check(entries: Iterable[Entry]) -> list[str]:
                 problems.append(f"data {entry.id}@{entry.version}: {problem}")
         elif isinstance(entry, Pipeline):
             problems += check_pipeline(entry, by_key)
+    return problems
+
+
+def holds_problems(tool: Tool, holds_of: Mapping[str, Holds]) -> list[str]:
+    """Why `tool`'s ports would move data whose datatype holds a name (holds_of: datatype_holds) away from it: a
+    port of another kind, an input elsewhere, a path a value can change. Outputs may sit under another fixed name
+    (a copy beside the input it was made from); the files inside keep theirs. A tool from before the datatype held
+    a name keeps a whole path "{p}" whose string input p defaults to the name: held_values pins p to it."""
+    strings = {p.name: p for p in tool.inputs if p.type == "string" and not p.many}
+    problems = []
+    for port in tool.inputs + tool.outputs:
+        for data in port.choices:
+            if (held := holds_of.get(data)) is None:
+                continue
+            what = f"tool {tool.id}@{tool.version}: parameter {port.name}: {data} is a {held.kind} named {held.name!r}"
+            path = port.path or f"inputs/{port.name}"
+            legacy = (match := PLACEHOLDER.fullmatch(path)) and strings.get(match.group(1))
+            if port.type != held.kind:
+                problems.append(f"{what}, not a {port.type}")
+            elif legacy and legacy.default == held.name:
+                continue
+            elif PLACEHOLDER.search(path):
+                problems.append(f"{what}: its path {path!r} can't take a value")
+            elif port in tool.inputs and path != held.name:
+                problems.append(f"{what}: read it at {held.name!r}, not {path!r}")
     return problems
 
 
@@ -142,10 +170,12 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
 
     pipeline_inputs = {param.name: param for param in p.inputs}
     steps = {s.name: s for s in p.steps}
+    holds_of = datatype_holds(by_key.values())
     for s in p.steps:
         tool = tools.get(s.name)
         if tool is None:
             continue
+        held = held_values(tool, holds_of)
         problems += [f"{where}: step {s.name}: {problem}" for problem in format_problems(s, tool)]
         params = {param.name: param for param in tool.inputs}
         for name in sorted(s.inputs.keys() - params.keys()):
@@ -157,6 +187,8 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
                     problems.append(f"{where}: step {s.name}: required input {name!r} is not connected")
                 continue
             problem = source_problem(param, src, pipeline_inputs, tools, by_key, steps, tool)
+            if not problem and name in held:
+                problem = held_problem(src, held[name], pipeline_inputs)
             if problem:
                 problems.append(f"{where}: step {s.name}.{name}: {problem}")
 
@@ -165,6 +197,22 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
         if tool and link.output not in {param.name for param in tool.outputs}:
             problems.append(f"{where}: output {out}: {tool.id} has no output {link.output!r}")
     return problems
+
+
+def held_problem(src: Value | PipelineInput | Link | DataInput | ConfigInput, name: str,
+                 pipeline_inputs: dict[str, Parameter]) -> str | None:
+    """Why `src` could give a held_values parameter a value other than `name`, or None. A pipeline input's other
+    values are refused on execute (input_patterns); here its default, and its absence: an optional input a run
+    leaves out or sets to null is None, not the tool's default, and would name the folder "None"."""
+    if isinstance(src, Value) and src.value != name:
+        return f"{src.value!r}: must be {name!r}: the files in that folder name it"
+    if isinstance(src, PipelineInput):
+        upstream = pipeline_inputs[src.input]
+        if upstream.default not in (None, name):
+            return f"pipeline input {src.input}'s default {upstream.default!r}: must be {name!r}"
+        if upstream.optional:
+            return f"pipeline input {src.input} is optional: a run may leave it null, so make it required"
+    return None
 
 
 def data_input_problem(param: Parameter, src: DataInput, by_key: dict[tuple[str, str], Entry],

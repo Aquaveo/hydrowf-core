@@ -73,9 +73,10 @@ from pydantic import TypeAdapter, ValidationError
 from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIGS_USED, MEMO_KEY, PLATFORM_PREFIX, UPLOADS_PREFIX,
                                          USERS_PREFIX,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
-                                         ExternalStorage, JobName, Link, ParamValue, Parameter, Pipeline, PipelineInput,
-                                         StacStorage, Step, TEMPLATE_SYNTAX, Tool,
-                                         Value, chosen_format, datatype_patterns, fill, format_name, input_patterns,
+                                         ExternalStorage, Holds, JobName, Link, ParamValue, Parameter, Pipeline,
+                                         PipelineInput, StacStorage, Step, TEMPLATE_SYNTAX, Tool,
+                                         Value, chosen_format, datatype_holds, datatype_patterns, fill, format_name,
+                                         input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
                                          param_value_problem, value_problem, MAX_ITEMS)
 from hydrowf_core.registry.validate import data_input_problem
@@ -334,7 +335,8 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dic
 
 
 def check_input_patterns(pipeline: Pipeline, values: Mapping[str, ParamValue | None],
-                         tools: Mapping[tuple[str, str], Tool], patterns_of: Mapping[str, str]) -> None:
+                         tools: Mapping[tuple[str, str], Tool], patterns_of: Mapping[str, str],
+                         holds_of: Mapping[str, Holds]) -> None:
     """BadInputs when a pipeline input's value (a string, or a file, directory or dataset input's s3:// URL) doesn't
     match a pattern it must (input_patterns: its own, the tool parameters' it feeds, their datatypes'). Values from
     data sources and step links aren't pipeline inputs: not checked here."""
@@ -343,7 +345,7 @@ def check_input_patterns(pipeline: Pipeline, values: Mapping[str, ParamValue | N
         texts = [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
         if not texts:                           # unset; only strings and s3:// URLs carry patterns
             continue
-        for pattern in input_patterns(pipeline, param, tools, patterns_of):
+        for pattern in input_patterns(pipeline, param, tools, patterns_of, holds_of):
             for text in texts:                  # a list: each item
                 if problem := value_problem("string", [], text, pattern):
                     raise BadInputs(f"input {param.name}: {problem}")
@@ -771,7 +773,7 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     latest = latest_datatypes(entries)
     values = pipeline_values(pipeline, inputs)
-    check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
+    check_input_patterns(pipeline, values, tools, datatype_patterns(entries), datatype_holds(entries))
     configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
     chosen = config_inputs(pipeline, values, entries)
     steps = {s.name: s for s in pipeline.steps}
@@ -947,7 +949,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     archives = output_archives(entries)
     data = {(x.id, x.version): x for x in entries if isinstance(x, (DataSource, DataType))}
     values = pipeline_values(pipeline, inputs)
-    check_input_patterns(pipeline, values, tools, datatype_patterns(entries))
+    check_input_patterns(pipeline, values, tools, datatype_patterns(entries), datatype_holds(entries))
     configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
     chosen = config_inputs(pipeline, values, entries)
     steps = {s.name: s for s in pipeline.steps}
