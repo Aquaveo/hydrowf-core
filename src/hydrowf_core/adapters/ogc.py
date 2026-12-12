@@ -14,7 +14,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from hydrowf_core.models.entries import (CONFIG_REF, MAX_ITEMS, DataType, Entry, Parameter, Pipeline, Tool, anchored,
-                                         chosen_format, datatype_patterns, input_patterns, ogc_id)
+                                         chosen_format, datatype_holds, datatype_patterns, input_patterns,
+                                         ogc_id)
 
 S3_URI = r"^s3://[^/]+/.+"
 JSON_TYPES = {"string": "string", "int": "integer", "float": "number", "boolean": "boolean"}
@@ -68,12 +69,13 @@ def process_description(pipeline: Pipeline, entries: Iterable[Entry]) -> dict:
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     data_titles = {x.id: x.title for x in entries if isinstance(x, DataType)}
     patterns_of = datatype_patterns(entries)
+    holds_of = datatype_holds(entries)
     steps = {s.name: s for s in pipeline.steps}
 
     inputs = {}
     for param in pipeline.inputs:
         schema = param_schema(param)
-        found = input_patterns(pipeline, param, tools, patterns_of)   # render enforces every one
+        found = input_patterns(pipeline, param, tools, patterns_of, holds_of)   # render enforces every one
         if param.type == "string":
             each = schema["items"] if param.many else schema    # a list: the patterns are each item's
             each.pop("pattern", None)
