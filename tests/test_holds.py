@@ -101,3 +101,10 @@ def test_a_run_input_that_renames_the_folder_is_refused():
 def test_a_run_input_that_could_rename_the_folder_is_refused_at_load(name_input, message):
     problems = check(entries(OLD_MAKE, OLD_MODEL, pipeline({"run_name": {"input": "name"}}, [name_input])))
     assert len(problems) == 1 and message in problems[0]
+
+
+def test_a_run_input_named_after_a_config_never_feeds_a_held_name():
+    from hydrowf_core.models.entries import Parameter, PipelineInput
+    from hydrowf_core.registry.validate import held_problem
+    named = Parameter(name="name", type="string", default_from="realization")
+    assert "named after a config" in held_problem(PipelineInput(input="name"), "ngen-run", {"name": named})

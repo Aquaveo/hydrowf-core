@@ -7,7 +7,9 @@ Only the pipeline's own inputs are exposed: a step input the pipeline fixes or l
 default is not part of the API. File and directory parameters are s3:// URIs, which is what the Argo
 adapter stages (argo.s3_key). A config input is the config to use, <namespace>/<name>@<version> (one the caller
 may use: render checks it); `x-hydrowf-schemas` lists the schema versions it accepts, as id@version, so a client
-can offer the configs that fit. Outputs are the s3:// links ArgoRuntime.outputs returns.
+can offer the configs that fit. `x-hydrowf-default-from` names the config input an unset string input is named
+after (argo.config_label), so a client can show the name before the run. Outputs are the s3:// links
+ArgoRuntime.outputs returns.
 """
 from __future__ import annotations
 
@@ -92,9 +94,10 @@ def process_description(pipeline: Pipeline, entries: Iterable[Entry]) -> dict:
             "title": param.name,
             "description": describe(param, data_titles),
             "schema": schema,
-            "minOccurs": 0 if param.optional or param.default is not None else 1,
+            "minOccurs": 0 if param.optional or param.default is not None or param.default_from else 1,
             "maxOccurs": 1,
             **({"x-hydrowf-schemas": [f"{ref.id}@{ref.version}" for ref in param.schemas]} if param.schemas else {}),
+            **({"x-hydrowf-default-from": param.default_from} if param.default_from else {}),
         }
 
     outputs = {}

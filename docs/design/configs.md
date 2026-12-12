@@ -192,6 +192,19 @@ to the caller, and has one of the input's schemas before the job starts.
   schema versions in its description and in `x-hydrowf-schemas` (id@version), so a client can list the
   configs that fit. hydrowf-ogc renders with the caller's view of the registry (public entries and their own),
   so a run uses only configs its caller may use; anything else is a 400.
+- **An input named after the config (`default_from`).** A single string pipeline input may say
+  `default_from: <a config input of the same pipeline>`. When a run leaves it unset, its value is the chosen
+  config's name and version, `<name>_<version>` with dots as dashes (`hydrowf/lstm-realization@0.1.0` →
+  `lstm-realization_0-1-0`, which fits TEEHR's `configuration_name`); a given value wins, and `default` is
+  the fallback when no config is chosen. The value is checked like a given one (its patterns, the tools'),
+  and recorded in `hydrowf/inputs`, so Runs and Run again show it. /ogc says which input names it in
+  `x-hydrowf-default-from`, so a client can show the name before the run. Tool parameters never take it, nor
+  does an input that feeds a held-name parameter (`holds`), which must be exactly the datatype's name.
+  - The label leaves the namespace out to stay short: `alice/quick` and `bob/quick`, or `teehr.metrics` and
+    `teehr-metrics`, get the same label. Give a name when that matters.
+  - A run records the label as its value, so a client that runs again with the recorded inputs and another
+    config drops the recorded name when it equals the recorded config's label (the studio's Run dialog does),
+    else it would keep the old config's name.
 - A step with configs comes to at most 120 KiB as Argo hands its template to the pod (Go's JSON, where `<`, `>`
   and `&` take 6 bytes each): past about 128 KiB Argo moves the template into a ConfigMap its service account
   may not create (on kind, a 200 KB config and a 60 KB config of `<` never started). A later platform change
