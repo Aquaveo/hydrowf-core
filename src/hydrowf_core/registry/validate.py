@@ -169,6 +169,9 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
             problems.append(f"{where}: step {s.name}: {s.tool.id}@{s.tool.version} is not a registered tool")
 
     pipeline_inputs = {param.name: param for param in p.inputs}
+    branch = set(p.branch())                     # a step there reads one config of the `many` one (argo.fan_out)
+    one_each = {name: param.model_copy(update={"many": False}) if param is p.fan_out_input() else param
+                for name, param in pipeline_inputs.items()}
     steps = {s.name: s for s in p.steps}
     holds_of = datatype_holds(by_key.values())
     for s in p.steps:
@@ -186,7 +189,8 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
                 if not param.optional and param.default is None:
                     problems.append(f"{where}: step {s.name}: required input {name!r} is not connected")
                 continue
-            problem = source_problem(param, src, pipeline_inputs, tools, by_key, steps, tool)
+            problem = source_problem(param, src, one_each if s.name in branch else pipeline_inputs, tools, by_key,
+                                     steps, tool)
             if not problem and name in held:
                 problem = held_problem(src, held[name], pipeline_inputs)
             if problem:

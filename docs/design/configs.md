@@ -205,6 +205,23 @@ to the caller, and has one of the input's schemas before the job starts.
   - A run records the label as its value, so a client that runs again with the recorded inputs and another
     config drops the recorded name when it equals the recorded config's label (the studio's Run dialog does),
     else it would keep the old config's name.
+- **One run, several configs (fan-out).** A pipeline's config input may take `many` (1 to 32 configs; one such
+  input per pipeline, never optional), and a step that reads it says `for_each: <that input>`. That step and
+  every step linking from it, directly or not, are the branch: the run repeats them once per config, the n-th
+  copy (1 for the first config given) named `<step>-<n>` and reading the n-th config; the other steps run once.
+  `argo.fan_out` makes the copies before anything else, so Argo, statuses, logs, memo keys and keep see plain
+  steps:
+  - Only branch steps read the `many` input and the inputs named after it (`default_from`). Each copy is
+    named after its own config. With several configs a given name is refused: one name for N results is the
+    clash `default_from` exists to avoid. With one config, a given name wins as usual.
+  - A pipeline output from the branch becomes `<output>_<n>`. `keep: ["<step>/<output>"]` keeps every copy's.
+  - The DAG says `failFast: false`: a failed branch stops only itself. The run fails if any branch failed,
+    and the kept outputs of the branches that succeeded are still collected.
+  - `hydrowf/inputs` records the inputs as given (the list of configs; the name unset), so Run again offers
+    the same choice. `hydrowf/branches` maps each copy to its step and config, so a client can fold the copies
+    back into the step it drew.
+  - A branch step's name is at most 37 characters (its copies' names are step names of 40), and no step, input or
+    output may be named like a copy (`<step>-<n>`, `<input>_<n>`, `<output>_<n>`).
 - A step with configs comes to at most 120 KiB as Argo hands its template to the pod (Go's JSON, where `<`, `>`
   and `&` take 6 bytes each): past about 128 KiB Argo moves the template into a ConfigMap its service account
   may not create (on kind, a 200 KB config and a 60 KB config of `<` never started). A later platform change

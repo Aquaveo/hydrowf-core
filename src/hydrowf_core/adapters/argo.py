@@ -117,22 +117,25 @@ def config_label(value: object) -> str | None:
 
 def config_inputs(pipeline: Pipeline, values: Mapping[str, ParamValue | None],
                   entries: Iterable[Entry]) -> dict[str, Config]:
-    """Config pipeline input name -> the config the run's value names, for the inputs that have one. BadInputs when
-    it isn't among `entries` (the configs the caller's service lets this caller use) or follows a schema version
-    the input doesn't accept."""
+    """Config pipeline input name -> the config the run's value names, for the inputs that have one (not one that
+    takes `many`: each of its configs is checked, and fan_out gives each its own input). BadInputs when it isn't
+    among `entries` (the configs the caller's service lets this caller use) or follows a schema version the input
+    doesn't accept."""
     configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
     chosen: dict[str, Config] = {}
     for param in pipeline.inputs:
         if param.type != "config" or values.get(param.name) is None:
             continue
-        config = configs.get(config_key(values[param.name]))
-        if config is None:
-            raise BadInputs(f"input {param.name}: {values[param.name]} is not a config this run can use")
-        if config.type not in param.schemas:
-            accepted = ", ".join(f"{ref.id}@{ref.version}" for ref in param.schemas)
-            raise BadInputs(f"input {param.name}: {config.id}@{config.version} follows "
-                            f"{config.type.id}@{config.type.version}; the input accepts {accepted}")
-        chosen[param.name] = config
+        for ref in values[param.name] if param.many else [values[param.name]]:
+            config = configs.get(config_key(ref))
+            if config is None:
+                raise BadInputs(f"input {param.name}: {ref} is not a config this run can use")
+            if config.type not in param.schemas:
+                accepted = ", ".join(f"{ref.id}@{ref.version}" for ref in param.schemas)
+                raise BadInputs(f"input {param.name}: {config.id}@{config.version} follows "
+                                f"{config.type.id}@{config.type.version}; the input accepts {accepted}")
+            if not param.many:
+                chosen[param.name] = config
     return chosen
 
 
@@ -308,14 +311,23 @@ def s3_key(url: object) -> str:
 
 def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dict[str, ParamValue | None]:
     """The run's value for every pipeline input (given, else the chosen config's label (default_from), else the
-    parameter's default); checks each one."""
+    parameter's default); checks each one. An input named after the configs of one that takes `many` is left
+    unset (each branch is named after its config: fan_out); given, it takes one config."""
     unknown = sorted(inputs.keys() - {p.name for p in pipeline.inputs})
     if unknown:
         raise BadInputs(f"{pipeline.id} has no inputs {unknown}")
+    fan = next((p for p in pipeline.inputs if p.type == "config" and p.many), None)    # fan_out_input
     values: dict[str, ParamValue | None] = {}
     for param in pipeline.inputs:
+        fanned = fan is not None and param.default_from == fan.name
         if param.name in inputs:                # given wins; then the chosen config's name; then the default
             value = inputs[param.name]
+            chosen = inputs.get(fan.name) if fanned else None
+            if isinstance(chosen, list) and len(chosen) > 1 and value is not None:
+                raise BadInputs(f"input {param.name}: {len(chosen)} configs are chosen for {fan.name}: leave it "
+                                "unset, and each one's results are named after it")
+        elif fanned:
+            value = None                        # named per branch
         else:
             value = (param.default_from and config_label(inputs.get(param.default_from))) or param.default
         if isinstance(value, list) and (not param.many or len(value) > MAX_ITEMS):    # before any per-item work
@@ -332,17 +344,73 @@ def pipeline_values(pipeline: Pipeline, inputs: Mapping[str, ParamValue]) -> dic
                 raise BadInputs(f"input {param.name}: {{, }}, $ and control characters are not allowed "
                                 "(Argo and Kubernetes would read them as templates)")
         if value is None:
-            if not param.optional:
+            if not param.optional and not fanned:
                 raise BadInputs(f"input {param.name} is required")
         elif param.type in FILE_TYPES or param.type == "dataset":       # a dataset: a key read in place
             s3_key(value)
         elif param.type == "config":
-            if config_key(value) is None:
-                raise BadInputs(f"input {param.name}: a config input is <namespace>/<name>@<version>, not {value!r}")
+            refs = value if param.many else [value]
+            if not isinstance(refs, list) or not refs:
+                raise BadInputs(f"input {param.name}: a list of 1 to {MAX_ITEMS} configs")
+            if bad := next((ref for ref in refs if config_key(ref) is None), None):
+                raise BadInputs(f"input {param.name}: a config input is <namespace>/<name>@<version>, not {bad!r}")
+            if len(set(refs)) != len(refs):
+                raise BadInputs(f"input {param.name}: lists a config twice")
         elif problem := param_value_problem(param, value):
             raise BadInputs(f"input {param.name}: {problem}")
         values[param.name] = value
     return values
+
+
+def fan_out(pipeline: Pipeline, inputs: Mapping[str, ParamValue]
+            ) -> tuple[Pipeline, dict[str, ParamValue], dict[str, dict[str, str]]]:
+    """The pipeline a run of `inputs` (pipeline_values has passed) runs, its inputs, and its branches. For a pipeline
+    whose config input takes `many` (Pipeline.fan_out_input): its branch steps are copied once per config, the n-th
+    as <step>-<n> (1 for the first config given), reading input <input>_<n> (that config) for the `many` input and
+    for each input named after it (default_from), with links between them rewired to the copies, and a pipeline
+    output from them as <output>_<n>. Branches: {"<step>-<n>": {"step": <step>, "config": <its config>}}. Any other
+    pipeline is returned as it is, with no branches."""
+    fan = pipeline.fan_out_input()
+    if fan is None:
+        return pipeline, dict(inputs), {}
+    named = [p for p in pipeline.inputs if p.default_from == fan.name]
+    per = {fan.name, *(p.name for p in named)}
+    branch = pipeline.branch()
+    params = [p for p in pipeline.inputs if p.name not in per]
+    values = {k: v for k, v in inputs.items() if k not in per}
+    steps = [s for s in pipeline.steps if s.name not in branch]
+    outputs = {out: link for out, link in pipeline.outputs.items() if link.step not in branch}
+    branches: dict[str, dict[str, str]] = {}
+    for n, config in enumerate(inputs[fan.name], 1):
+        params.append(fan.model_copy(update={"name": f"{fan.name}_{n}", "many": False}))
+        values[f"{fan.name}_{n}"] = config
+        for param in named:
+            params.append(param.model_copy(update={"name": f"{param.name}_{n}", "default_from": f"{fan.name}_{n}"}))
+            if inputs.get(param.name) is not None:
+                values[f"{param.name}_{n}"] = inputs[param.name]
+        for step in (s for s in pipeline.steps if s.name in branch):
+            wired = {name: PipelineInput(input=f"{src.input}_{n}")
+                     if isinstance(src, PipelineInput) and src.input in per
+                     else Link(step=f"{src.step}-{n}", output=src.output)
+                     if isinstance(src, Link) and src.step in branch else src for name, src in step.inputs.items()}
+            steps.append(step.model_copy(update={"name": f"{step.name}-{n}", "inputs": wired, "for_each": None}))
+            branches[f"{step.name}-{n}"] = {"step": step.name, "config": config}
+        outputs |= {f"{out}_{n}": Link(step=f"{link.step}-{n}", output=link.output)
+                    for out, link in pipeline.outputs.items() if link.step in branch}
+    copy = pipeline.model_copy(update={"inputs": params, "steps": steps, "outputs": outputs})
+    return Pipeline.model_validate(copy.model_dump()), values, branches
+
+
+def fanned_keep(keep: Iterable[str], branches: Mapping[str, Mapping[str, str]]) -> list[str]:
+    """`keep` ("<step>/<output>") for the pipeline fan_out runs: a branch step's output is each copy's."""
+    copies: dict[str, list[str]] = {}
+    for name, branch in branches.items():
+        copies.setdefault(branch["step"], []).append(name)
+    fanned: list = []
+    for ref in keep:                                # the caller's: keep_strategies checks each one
+        step, _, output = ref.partition("/") if isinstance(ref, str) else ("", "", "")
+        fanned += [f"{name}/{output}" for name in copies[step]] if step in copies else [ref]
+    return fanned
 
 
 def check_input_patterns(pipeline: Pipeline, values: Mapping[str, ParamValue | None],
@@ -783,6 +851,8 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     latest = latest_datatypes(entries)
+    config_inputs(pipeline, pipeline_values(pipeline, inputs), entries)     # errors name the inputs as given
+    pipeline, inputs, _ = fan_out(pipeline, inputs)
     values = pipeline_values(pipeline, inputs)
     check_input_patterns(pipeline, values, tools, datatype_patterns(entries), datatype_holds(entries))
     configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
@@ -959,6 +1029,10 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     archives = output_archives(entries)
     data = {(x.id, x.version): x for x in entries if isinstance(x, (DataSource, DataType))}
+    given = pipeline_values(pipeline, inputs)       # as the caller gave them: what hydrowf/inputs records
+    config_inputs(pipeline, given, entries)         # errors name the inputs as given, not fan_out's copies
+    pipeline, inputs, branches = fan_out(pipeline, inputs)
+    keep = fanned_keep(keep, branches)
     values = pipeline_values(pipeline, inputs)
     check_input_patterns(pipeline, values, tools, datatype_patterns(entries), datatype_holds(entries))
     configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
@@ -1038,8 +1112,9 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     outputs = {out: f"{link.step}/{k8s_name(link.output)}" for out, link in pipeline.outputs.items()
                if link.step not in hits}
     formats = output_formats(pipeline, entries)
-    main = {"name": "main", "dag": {"tasks": tasks}} if tasks else {"name": "main", "suspend": {"duration": "0"}}
-    used = json.dumps(values)
+    dag = {"tasks": tasks, **({"failFast": False} if branches else {})}    # a failed branch stops only itself
+    main = {"name": "main", "dag": dag} if tasks else {"name": "main", "suspend": {"duration": "0"}}
+    used = json.dumps(given)
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Workflow",
@@ -1056,6 +1131,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
                 **({"hydrowf/reads": json.dumps(reads)} if reads else {}),   # step -> keys it reads in place
                 **({"hydrowf/step-keys": json.dumps(dict(memo_keys))} if memo_keys else {}),   # step -> memo key
                 **({"hydrowf/configs": json.dumps(used_configs)} if used_configs else {}),   # step/param -> config
+                **({"hydrowf/branches": json.dumps(branches)} if branches else {}),   # step copy -> step, config
                 **({"hydrowf/inputs": used} if len(used) <= MAX_INPUTS_RECORD else {}),     # input -> its value
                 # "<step>/<output>" -> the data source reused for it; pipeline output -> the same
                 **({"hydrowf/cached": json.dumps(plan.cached),

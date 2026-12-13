@@ -323,6 +323,19 @@ def test_status_carries_the_configs_the_run_used(annotation, configs):
     assert runtime(wf).status(NAME).configs == configs
 
 
+@pytest.mark.parametrize("annotation, branches", [
+    (json.dumps({"run-1": {"step": "run", "config": "alice/cfe@0.1.0"}}),
+     {"run-1": {"step": "run", "config": "alice/cfe@0.1.0"}}),
+    (None, {}), ("not json", {}), ('{"run-1": "run"}', {}), ('{"run-1": {"step": "run"}}', {}),
+    ('{"run-1": {"step": "run", "config": 1}}', {}),
+], ids=["recorded", "missing", "not-json", "not-a-map", "no-config", "not-text"])
+def test_status_carries_the_runs_branches(annotation, branches):
+    wf = copy.deepcopy(SUCCEEDED)
+    if annotation is not None:
+        wf["metadata"]["annotations"]["hydrowf/branches"] = annotation
+    assert runtime(wf).status(NAME).branches == branches
+
+
 @pytest.mark.parametrize("annotation, inputs", [
     ('{"feature": "gage-1", "models": ["nom", "cfe"], "graph": null, "n": 2}',
      {"feature": "gage-1", "models": ["nom", "cfe"], "graph": None, "n": 2}),
