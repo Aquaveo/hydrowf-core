@@ -68,6 +68,8 @@ class RunStatus:
     skipped: list[str] = field(default_factory=list)
     # "<step>/<param>" -> the config it read, id@version (render()'s hydrowf/configs); {} without configs
     configs: dict[str, str] = field(default_factory=dict)
+    # step copy -> {"step": the pipeline's step, "config": the config it runs with} (hydrowf/branches, fan_out)
+    branches: dict[str, dict[str, str]] = field(default_factory=dict)
     # pipeline input -> the value the run used (render()'s hydrowf/inputs); None when not recorded (a run
     # rendered before it, or values too long to record)
     inputs: dict[str, ParamValue | None] | None = None
@@ -351,6 +353,19 @@ def cached_outputs_of(annotations: dict[str, str]) -> dict[str, str]:
     return found if all("@" in v for v in found.values()) else {}
 
 
+def branches_of(annotations: dict[str, str]) -> dict[str, dict[str, str]]:
+    """hydrowf/branches as {step copy: {"step", "config"}}; {} when it is missing or isn't that shape."""
+    try:
+        found = json.loads(annotations.get("hydrowf/branches", "{}"))
+    except ValueError:
+        return {}
+    if not isinstance(found, dict) or not all(
+            isinstance(v, dict) and v.keys() == {"step", "config"} and all(isinstance(x, str) for x in v.values())
+            for v in found.values()):
+        return {}
+    return found
+
+
 def refuse_constant(name: str) -> float:
     raise ValueError(f"{name} is not a JSON number")
 
@@ -445,6 +460,7 @@ def run_status(wf: m.Workflow) -> RunStatus:
                   cached_outputs=cached_outputs_of(meta.annotations or {}),
                   skipped=skipped_of(meta.annotations or {}),
                   configs=json_map(meta.annotations or {}, "hydrowf/configs"),
+                  branches=branches_of(meta.annotations or {}),
                   inputs=inputs_of(meta.annotations or {}), uid=meta.uid or "")
     suspended = bool(wf.spec.suspend) and (status is None or status.phase not in FINISHED)
     if status is None:                                   # the controller hasn't picked it up yet

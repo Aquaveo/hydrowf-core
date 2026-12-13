@@ -606,7 +606,8 @@ class Parameter(Strict):
     default: ParamValue | None = None         # scalars: used when a step leaves the input unconnected
     # string/enum/int/float: the value is a list of 1 to MAX_ITEMS of them, each checked like one value; in
     # args only as a whole word ("{models}"), which becomes one word per item. (Not `list`: it would shadow
-    # the builtin in this class's postponed annotations.)
+    # the builtin in this class's postponed annotations.) A pipeline's config input: the run's branches, one per
+    # config (Step.for_each, argo.fan_out).
     many: bool = False
     path: RelPath | None = None           # file/directory/config: may use {input} placeholders
     # pipeline inputs: when a run leaves this (single string) input unset, it is named after the config chosen
@@ -638,8 +639,9 @@ class Parameter(Strict):
                              "for outputs, or `formats`)")
         if self.type not in DATA_TYPES and self.data:
             raise ValueError(f"parameter {self.name}: only file/directory/dataset parameters carry `data`")
-        if self.many and self.type not in LIST_TYPES:
-            raise ValueError(f"parameter {self.name}: only {', '.join(LIST_TYPES)} parameters take `many`")
+        if self.many and self.type not in (*LIST_TYPES, "config"):
+            raise ValueError(f"parameter {self.name}: only {', '.join(LIST_TYPES)} parameters take `many` (and a "
+                             "pipeline's config input)")
         if (self.type == "enum") != bool(self.symbols):
             raise ValueError(f"parameter {self.name}: `symbols` goes with type enum, and only with it")
         if self.path is not None and self.type not in ("file", "directory", "config"):
@@ -670,7 +672,7 @@ class Parameter(Strict):
                              "(`schemas`)")
         if len({ref.key() for ref in self.schemas}) != len(self.schemas):
             raise ValueError(f"parameter {self.name}: `schemas` lists a schema version twice")
-        given = [name for name in ("data", "formats", "symbols", "pattern", "default", "many")
+        given = [name for name in ("data", "formats", "symbols", "pattern", "default")
                  if getattr(self, name) not in (None, [], False)]
         if given:
             raise ValueError(f"parameter {self.name}: a config parameter has no {', '.join(given)}")
@@ -726,6 +728,9 @@ class Tool(EntryBase):
         for param in self.inputs:
             if param.formats:
                 raise ValueError(f"input {param.name}: only outputs list `formats`; an input takes one `data`")
+            if param.type == "config" and param.many:       # a pipeline runs its step once per config instead
+                raise ValueError(f"input {param.name}: a tool takes one config; only a pipeline's config input "
+                                 "takes `many` (a step with `for_each` runs once per config)")
         choices = {format_name(p.name): p for p in self.outputs if p.formats}   # {<output>_format}
         for name in choices:
             if name in inputs:
@@ -1138,6 +1143,8 @@ class Step(Strict):
     tool: EntryRef
     inputs: dict[str, Source] = {}        # tool input parameter name -> where its value comes from
     formats: dict[str, EntryId] = {}       # tool output parameter name -> the format it writes (Parameter.formats)
+    # the pipeline's config input that takes `many`: the step, and every step after it, runs once per config
+    for_each: str | None = None
 
 
 def format_name(output: str) -> str:
@@ -1246,7 +1253,66 @@ class Pipeline(EntryBase):
             if k not in read:
                 raise ValueError(f"label {k!r}: no step reads that data source or config")
         self.order()                      # raises on a cycle
+        self._check_fan_out()
         return self
+
+    def fan_out_input(self) -> Parameter | None:
+        """The config input that takes `many` (a run's branches, one per config), if the pipeline has one."""
+        return next((p for p in self.inputs if p.type == "config" and p.many), None)
+
+    def branch(self) -> list[str]:
+        """The steps a run repeats once per config of fan_out_input, in step order: each `for_each` step and every
+        step that links from one of them, directly or not."""
+        found: set[str] = {s.name for s in self.steps if s.for_each}
+        by_name = {s.name: s for s in self.steps}
+        for name in self.order():                     # a step after the steps it links from
+            if any(isinstance(src, Link) and src.step in found for src in by_name[name].inputs.values()):
+                found.add(name)
+        return [s.name for s in self.steps if s.name in found]
+
+    def _check_fan_out(self) -> None:
+        """One config input takes `many`, and a run repeats the steps that read it (branch) once per config: they
+        alone read it and the inputs named after it (default_from), and their copies' names fit (fan_out)."""
+        fans = [p.name for p in self.inputs if p.type == "config" and p.many]
+        if len(fans) > 1:
+            raise ValueError(f"pipeline inputs {', '.join(fans)}: a run repeats its steps once per config of one "
+                             "input; only one config input takes `many`")
+        fan = self.fan_out_input()
+        for s in self.steps:
+            if s.for_each is None:
+                continue
+            if fan is None or s.for_each != fan.name:
+                raise ValueError(f"step {s.name}: `for_each` names the pipeline's config input that takes `many`; "
+                                 f"{s.for_each!r} isn't one")
+            if not any(isinstance(src, PipelineInput) and src.input == fan.name for src in s.inputs.values()):
+                raise ValueError(f"step {s.name}: it runs once per config of {fan.name}, so it reads that input")
+        if fan is None:
+            return
+        if fan.optional:
+            raise ValueError(f"pipeline input {fan.name}: a run's branches are its configs: it can't be optional")
+        branch = self.branch()
+        if not branch:
+            raise ValueError(f"pipeline input {fan.name} takes `many`: a step runs once per config "
+                             f"(`for_each: {fan.name}`)")
+        per = {fan.name} | {p.name for p in self.inputs if p.default_from == fan.name}     # differ per branch
+        for s in self.steps:
+            for param, src in s.inputs.items():
+                if s.name not in branch and isinstance(src, PipelineInput) and src.input in per:
+                    raise ValueError(f"step {s.name}.{param}: {src.input} differs per config of {fan.name}: only "
+                                     "the steps run once per config (`for_each`, and the steps after it) read it")
+        for name in branch:
+            if len(name) > 37:                        # its copies are <name>-1 to <name>-32, step names of 40
+                raise ValueError(f"step {name}: runs once per config, as {name}-<n>: at most 37 characters")
+        copies = re.compile(rf"(?:{'|'.join(map(re.escape, sorted(per)))})_[0-9]+")
+        clash = [p.name for p in self.inputs if copies.fullmatch(p.name)]
+        clash += [out for out in self.outputs if re.fullmatch(r".*_[0-9]+", out)
+                  and out.rpartition("_")[0] in {o for o, link in self.outputs.items() if link.step in branch}]
+        if clash:
+            raise ValueError(f"{', '.join(clash)}: the run names its per-config copies <name>_<n>; rename these")
+        steps = re.compile(rf"(?:{'|'.join(map(re.escape, branch))})-[0-9]+")
+        if clash := [s.name for s in self.steps if steps.fullmatch(s.name)]:
+            raise ValueError(f"steps {', '.join(clash)}: the run names its per-config step copies <step>-<n>; "
+                             "rename these")
 
     def order(self) -> list[str]:
         """Step names so that every step comes after the steps it links from.
