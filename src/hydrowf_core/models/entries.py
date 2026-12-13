@@ -383,10 +383,11 @@ MAX_CONFIGS_USED = 64                  # distinct configs one run may use: what 
 
 
 class ProducedBy(Strict):
-    """The job step that wrote a data source's bytes. Set by the service that ran the job, never by a client
-    (the registry takes it only from hydrowf-ogc). `key` is the step's memo key, when it has one. `configs` are
-    the configs the whole run used, in steps run or reused (hydrowf/configs), not only this step's or those
-    before it: what the catalog says was made with a config."""
+    """The job step that wrote a data source's bytes, or the file a config's value was read from. Set by the
+    service that ran the job, never by a client (the registry takes it only from hydrowf-ogc). `key` is the
+    step's memo key, when it has one (a data source's only: memoization trusts it, a config has none). `configs`
+    are the configs the whole run used, in steps run or reused (hydrowf/configs), not only this step's or those
+    before it: for a data source, what the catalog says was made with a config."""
     job: JobName
     pipeline: EntryRef
     step: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$", max_length=40)]   # a StepName
@@ -1088,6 +1089,7 @@ class Config(EntryBase):
     kind: Literal["config"] = "config"
     type: EntryRef                         # the schema version it follows
     value: dict[str, JsonValue]
+    produced_by: ProducedBy | None = None  # saved from a job's file output (design realization-builder.md 4)
 
     @model_validator(mode="after")
     def check_value(self) -> Config:
@@ -1095,6 +1097,8 @@ class Config(EntryBase):
             raise ValueError(f"config {self.id}: its value is {problem}")
         if self.type.id == self.id:
             raise ValueError(f"config {self.id}: its type is a schema, not itself")
+        if self.produced_by is not None and self.produced_by.key is not None:
+            raise ValueError(f"config {self.id}: produced_by has no memo key (memoization reuses data, not configs)")
         return self
 
 

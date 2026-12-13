@@ -209,6 +209,18 @@ def test_a_config_value_is_an_object_within_bounds():
         Config.model_validate({**CONFIG, "value": {"a": "x" * MAX_CONFIG_BYTES}})
 
 
+def test_a_config_saved_from_a_job_says_which_step_wrote_it():
+    made = {"job": "job-1", "pipeline": {"id": "hydrowf/ngen-build-realization", "version": "0.1.0"},
+            "step": "build-realization", "output": "realization"}
+    config = Config.model_validate({**CONFIG, "produced_by": made})
+    assert config.produced_by.step == "build-realization" and Config.model_validate(CONFIG).produced_by is None
+    assert config.model_dump(mode="json", exclude_none=True)["produced_by"]["output"] == "realization"
+    with pytest.raises(ValidationError, match="step"):
+        Config.model_validate({**CONFIG, "produced_by": {**made, "step": "Not A Step"}})
+    with pytest.raises(ValidationError, match="no memo key"):
+        Config.model_validate({**CONFIG, "produced_by": {**made, "key": "a" * 64}})
+
+
 # ------------------------------------------------------------------ config parameters
 
 @pytest.mark.parametrize("bad, message", [

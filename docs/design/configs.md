@@ -112,6 +112,9 @@ entry.
 - **The value is valid for its schema**: a check across entries (`registry.check`), as a data source's place is
   checked against its datatype, since it needs the schema entry.
 - A config is never withdrawn in v1. Versions are immutable, as for tools and pipelines.
+- `produced_by` (optional): the job step whose file output the value was read from, when hydrowf-ogc saved a
+  job's output as a config (design realization-builder.md 4). The registry takes it only from hydrowf-ogc, as a
+  data source's.
 
 ## 3. Config parameters
 
