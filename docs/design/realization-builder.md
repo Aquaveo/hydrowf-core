@@ -1,6 +1,6 @@
 # Realizations from runs: save an output as a config, and the realization builder
 
-Status: proposed (2026-12-12). Covers two tasks of the "Realization swapping and data slots" group: save the realization
+Status: phases 0–3 shipped (2026-12-14); §12 (the next pipeline version) proposed 2026-12-14. Covers two tasks of the "Realization swapping and data slots" group: save the realization
 a run used as a config, and build a realization from a list of models. Both rest on one generic feature, so they are
 designed together.
 
@@ -24,7 +24,7 @@ registry entries and tool images; we reuse upstream's code rather than port it.
 | Name | What it is |
 |---|---|
 | **model chain** | a config of schema `hydrowf/ngen-model-chain@1.0.0`: which models run, in what order |
-| **realization builder** | tool `hydrowf/ngen-build-realization`: a model chain in, a portable realization file out |
+| **realization builder** | tool `hydrowf/ngen-realization-builder`: a model chain in, a portable realization file out (pipeline (B) is `hydrowf/ngen-build-realization`: a tool and a pipeline can't share an id@version) |
 | **save output as config** | a generic hydrowf-ogc feature: a small file a job wrote becomes a config of a schema |
 
 ## 3. The pieces
@@ -42,7 +42,7 @@ registry entries and tool images; we reuse upstream's code rather than port it.
 ┌───────────────────────────────────────────────────────────────────────────────────────────────┐
 │ datatype hydrowf/ngen-realization-file@1.0.0   a realization as one small JSON file           │
 │ schema   hydrowf/ngen-model-chain@1.0.0        {models: [ordered, from the nine]}             │
-│ tool     hydrowf/ngen-build-realization@0.1.0  upstream's builder, in the preprocessor image   │
+│ tool     hydrowf/ngen-realization-builder@0.1.0 upstream's builder, in the preprocessor image  │
 │ tool     hydrowf/ngiab-run@2.4.0               realization as config OR file; writes the one   │
 │                                                it used as a 2nd output                         │
 │ pipeline hydrowf/ngen-build-realization@0.1.0  (B) below                                       │
@@ -109,12 +109,13 @@ json_schema:
       type: array
       description: the models, in the order they run; the last one's output is routed
       minItems: 1
+      maxItems: 9      # core refuses uniqueItems in schemas; repeats are left to upstream's validate_models
       items: {enum: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}   # ngiab-models 0.4.0's
 ```
 The studio's config form shows `models` as an ordered list of choices (configs.js: an array of an enum is a field). No
 studio code knows it is NextGen.
 
-### 5.3 `hydrowf/ngen-build-realization@0.1.0` (tool)
+### 5.3 `hydrowf/ngen-realization-builder@0.1.0` (tool)
 - Image: the preprocessor image `ngiab-preprocess` 5.1.0 pins (upstream's code, MIT, at the version our runs use).
 - Input `chain` (config, schemas `[ngen-model-chain@1.0.0]`); output `realization` (file, data
   `ngen-realization-file`, path `realization.json`). `network: false`, small cpu/ram, `memoizable: true` (same chain,
@@ -132,7 +133,7 @@ studio code knows it is NextGen.
 - `gage_id=None` keeps upstream's calibrated-parameter path out: that is calibration's business.
 
 ### 5.4 `hydrowf/ngiab-run@2.4.0` (tool)
-2.3.0 plus:
+2.3.0 plus (its two realization inputs become one in 2.5.0, §12.2):
 - input `realization_file` (file, data `ngen-realization-file`, optional). With `realization` (config) **and**
   `realization_file`: the script stops before ngen saying "give the realization as a config or a file, not both".
   With neither: the folder's own realization runs (as 2.1.1 did).
@@ -257,6 +258,151 @@ own realization (calibration 0.3.0, simulation 0.7.0, evaluation 0.3.0, rerun 0.
 | 1 | core, registry | `Config.produced_by`; the registry's check; pins (registry, ogc, SDK) |
 | 2 | ogc, SDK | the save-output-as-config endpoint; SDK method |
 | 3 | ogc | datatype, schema, builder tool, ngiab-run 2.4.0, pipelines (B) and (C); live runs |
-| 4 | studio | "Save as config…"; SDK pin; portal test by the user |
+| 4 | studio | "Save as config…"; SDK pin; portal test by the user (after §12's core change, so the button can use the datatype's schema) |
 
+Phases 0–3 shipped 2026-12-12 to 2026-12-14: core #56 #57, registry #18, ogc #83 #84, SDK #24.
 Size: about 2.5 days (phase 1: 0.5; 2: 0.5; 3: 1; 4: 0.5), more than the two tasks' 4 h each.
+
+## 12. Next: one realization input, and the preparation split in two (proposed 2026-12-14)
+
+Three things a portal test of 0.11.0 showed:
+
+1. `ngiab-run` 2.4.0 takes the realization as a config **or** a file, two optional inputs and a rule ("not
+   both") that only the script knows. A graph builder sees both and can't tell which to use.
+2. The steps are named after how they work, not what they mean: "models" sounds like "the models that run", but it
+   writes their input files.
+3. A basin is cut again on every run. Cutting depends on the place only (feature, hydrofabric, subset type), not on
+   the dates or the models, so it should be done once and reused.
+
+### 12.1 A config can feed a file input (core, generic)
+
+Core already hands a config to a step as a file: a config parameter's value is written into the workdir as JSON
+(`argo.py`, `config_file`, a raw artifact). What's new is letting a **file** parameter take a config too:
+
+- **`Datatype.schema`** (optional, a schema ref): "a file of this datatype holds a value of this schema". It also
+  answers §9.1: the studio can offer "Save as config…" only on outputs whose datatype names a schema, and prefill it.
+- **Wiring** (`registry/validate.py`, `config_input_problem` and the pipeline-input check): a file parameter may be
+  fed by a registered config (`ConfigInput`) or by a config pipeline input when its datatype names a schema and
+  every schema the config (or the pipeline input's `schemas`) follows is that one. A file parameter whose datatype
+  names no schema refuses a config, as today.
+- **Rendering** (`argo.py`, `step_config` and where config artifacts are written): the config is written at the
+  file parameter's `path` (default `inputs/<name>`) as `config_file` writes a config parameter's, braces escaped.
+- **Memo key**: the config's value hash, as for a config parameter (`config_hash`): the bytes the tool reads.
+- **`hydrowf/configs`** records it as it records a config parameter's (`<step>/<param> -> id@version`).
+- No change to pipelines or tools that don't use it: existing entries render byte for byte as before.
+
+```
+ before (2.4.0)                               after (2.5.0 + §12.1)
+ ┌───────────────────────────┐                ┌───────────────────────────┐
+ │ run                       │                │ run                       │
+ │  realization      (config)│  one or the    │  realization      (file,  │◄─ a step's file (Link)
+ │  realization_file (file)  │  other         │   ngen-realization-file)  │◄─ or a saved config
+ └───────────────────────────┘                └───────────────────────────┘
+```
+
+### 12.2 `hydrowf/ngiab-run@2.5.0`
+
+2.4.0 with one realization input: `realization` (file, data `hydrowf/ngen-realization-file@1.1.0`, optional, path
+`inputs/realization.json`). Given: it runs that realization; not given: the folder's own (as 2.4.0). The `--realization`
+argument, the "not both" rule and its test go. Output `realization` as 2.4.0.
+`hydrowf/ngen-realization-file@1.1.0`: 1.0.0 plus `schema: hydrowf/ngen-realization@2.0.0` (a datatype version never
+changes, so naming a schema is a new version). The builder's next version writes 1.1.0.
+
+### 12.3 The preparation in two steps
+
+The preprocessor's CLI already does the jobs separately: `-s` cuts the basin, `-f` gets forcings, `-r` writes the
+model input files. Today `ngiab-preprocess` 5.1.0 runs `-s -f -r` and `ngiab-models` 0.4.0 runs `-r` again on its
+folder. Split by what each depends on:
+
+| Tool | CLI | Inputs | Output | Memoizable |
+|---|---|---|---|---|
+| `hydrowf/ngiab-subset@0.1.0` | `-s` | feature, subset_type, hydrofabric, hydrofabric_graph | `basin` (directory: the subset gpkg in an `ngen-run` layout) | yes |
+| `hydrowf/ngiab-model-data@0.1.0` | `-f -r --models` | basin, start/end date, source, precip_max_gap, nwm_gw, models | `ngen_run` (the prepared folder) | yes |
+| `hydrowf/ngen-realization-builder@0.2.0` | (§5.3) | chain | `realization` (`ngen-realization-file@1.1.0`) | yes |
+
+All three run the same pinned preprocessor image. `hydrowf/hydrofabric-subset@0.1.0` (an early placeholder, image
+`ghcr.io/example/...`) is not reused.
+
+**Caching is publishing.** A run reuses a memoizable step only when an output written under the same memo key was
+kept and published as data (ogc.md, "Reusing earlier outputs"). So the cached basin and "save the data so later runs
+skip the step" are one mechanism: keep `subset`'s `basin`, publish it (e.g. `alice/gage-01031510-basin@0.1.0`); every
+later run with the same feature, hydrofabric and subset type, in any pipeline using `ngiab-subset@0.1.0`, is `cached`
+at that step and runs no pod for it. The same holds for `model-data` (same basin, dates, source and models).
+
+**The hydrofabric needs a key.** Today it is an `s3://` URL to an upload, which leaves `subset` keyless (an `s3://`
+input counts only by the produced_by of a published output that holds it): it would never be reused. Either:
+- (a) register the CONUS gpkg and graph as data sources and feed them to `subset` by `DataInput` (key: their
+  id@version) — no core change, but the pipeline fixes which hydrofabric it uses; or
+- (b) core: an `s3://` pipeline input held by a **registered** data source (not only a published output) counts by
+  that source's id@version — generic, keeps the input choosable; trusts a registered location not to change, as
+  `DataInput` already does.
+Recommended: (b), checked in the prototype (§12.6).
+
+### 12.4 Pipelines
+
+**(C') `hydrowf/ngiab-simulation@0.12.0`**: same inputs as 0.11.0; steps named for what they mean.
+```
+ feature, hydrofabric(+graph), subset_type        chains (many)
+        │                                              │
+        ▼                                              ▼
+ ┌──────────────┐  basin                  ┌──────────────────────┐
+ │ subset       │──────────┐              │ chain-to-realization │  for_each: chains; no place, no dates:
+ │ (cached per  │          │              │ (builder 0.2.0)      │  starts with subset, fails a bad chain fast
+ │  place)      │          ▼              └──────────┬───────────┘
+ └──────────────┘  ┌──────────────────┐              │ realization (file)
+   dates, source,  │ prepare-model-   │              │
+   models ───────► │ data             │              │
+                   └────────┬─────────┘              │
+                            │ ngen_run               │
+                            └──────────┬─────────────┘
+                                       ▼
+                              ┌────────────────┐  ngiab-run 2.5.0     ┌──────────┐
+                              │ run            │─────────────────────►│ convert  │ ngiab-to-cng 0.7.0
+                              └────────────────┘                      └──────────┘
+ outputs: basin, run, cng, realization        (basin: a pipeline output, so it can be kept and published)
+```
+
+**(E) `hydrowf/ngiab-simulation-on-basin@0.1.0`**: (C') without `subset`; its first input is a `basin` (data,
+`ngen-basin@1.0.0`): run on a basin someone saved, by name, with no hydrofabric at all. Memoization makes (C') skip
+the cut anyway; (E) is for choosing a saved basin explicitly (a shared one, a hand-edited one).
+
+**(F) a realization config run directly**: any pipeline whose `run` step's `realization` is fed by a config pipeline
+input (schemas `[ngen-realization@2.0.0]`): §12.1 writes it as the file. 0.10.0's case, without a second tool input.
+
+New datatype `hydrowf/ngen-basin@1.0.0` (directory, the `ngen-run` layout holding `config/<name>_subset.gpkg`).
+
+### 12.5 Edge cases
+
+| Case | Result |
+|---|---|
+| a config fed to a file parameter whose datatype names no schema | `check` refuses the pipeline |
+| a config pipeline input allowing a schema the datatype doesn't name | `check` refuses the pipeline (subset rule, as config parameters) |
+| a basin published by someone else, public | reused (caller's own first, then public), as any memoized output |
+| a basin cut with a different subset type | another memo key: cut again |
+| `-f -r` on a folder `-s` alone made | must work (prototype) |
+| a basin outside VPU 01 | `ngiab-models` 0.4.0 passes `--vpu 01` fixed: `model-data` must take the VPU from the basin (prototype) |
+| the hydrofabric given as an unregistered `s3://` URL | runs, never cached (keyless), as today |
+
+### 12.6 Testing plan
+
+- **Prototype** (preprocessor image, gage-01031510 and one basin outside VPU 01): `-s` alone, then `-f -r --models`
+  on its folder, gives the same `ngen-run` as today's two steps; where `-r` gets the VPU from; core (b) on a fake
+  registry: an `s3://` input inside a registered data source gets a key.
+- **core**: `Datatype.schema`; wiring accepted/refused per §12.5; a config rendered at a file parameter's path with
+  braces escaped; memo key and `hydrowf/configs` as for a config parameter; (b)'s key; every existing pipeline renders
+  unchanged.
+- **ogc**: entries load and pass `check`; 0.12.0 and (E) render; run 2.5.0's script with and without a realization.
+- **live**: 0.12.0 twice on gage-01031510 with `basin` kept and published after the first: the second shows `subset`
+  `cached` (and `prepare-model-data` too with the same dates); (E) on the published basin; (F) with a saved
+  realization config.
+
+### 12.7 Phases
+
+| Phase | Repos | Work |
+|---|---|---|
+| 5 | scratch | §12.6 prototype |
+| 6 | core | `Datatype.schema`; config → file parameter; (b); pins (registry, ogc, SDK) |
+| 7 | ogc | datatypes, `ngiab-subset`, `ngiab-model-data`, builder 0.2.0, run 2.5.0, (C'), (E); live runs |
+| 4 | studio | "Save as config…" (prefilled from `Datatype.schema`); SDK pin; portal test by the user |
+
+Size: not estimated here; the hours come from the task owner.
