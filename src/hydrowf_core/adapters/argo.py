@@ -25,13 +25,14 @@ its argument list filled in (Tool.argv). File and directory parameters become Ar
   (OnWorkflowCompletion); a pipeline output goes when the workflow is deleted (OnWorkflowDeletion, the
   workflow's). The hydrowf/step-formats annotation records every step output's datatype (<step>/<output>
   -> id@version), and hydrowf/keep the keep list
-- a tool's `files` are raw artifacts, and so is a config a config parameter takes (design configs.md 5): a
-  registered one (ConfigInput), or the one a config pipeline input names (<namespace>/<name>@<version>; the
-  caller's service puts the configs the caller may use in `entries`). It is written at the parameter's path
-  (default inputs/<name>.json, or .yaml) as JSON, every brace inside a string escaped (config_file): Argo
-  evaluates {{...}} anywhere in a workflow, raw artifacts included, {{=...}} as an expression. A step's memo key
-  holds the sha256 of each config's value, and hydrowf/configs records which ones the run used (<step>/<param> ->
-  id@version).
+- a tool's `files` are raw artifacts, and so is a config a config parameter takes (design configs.md 5): a registered
+  one (ConfigInput), or the one a config pipeline input names (<namespace>/<name>@<version>; the caller's service puts
+  the configs the caller may use in `entries`). A file parameter whose datatype names a schema
+  (DataType.config_schema) takes one the same ways, as its file (reads_config). It is written at the parameter's path
+  (default: inputs/<name>.json, or .yaml, for a config parameter; inputs/<name> for a file one) as JSON, every brace
+  inside a string escaped (config_file): Argo evaluates {{...}} anywhere in a workflow, raw artifacts included,
+  {{=...}} as an expression. A step's memo key holds the sha256 of each config's value, and hydrowf/configs records
+  which ones the run used (<step>/<param> -> id@version).
 - hydrowf/inputs records the run's value for every pipeline input (defaults applied, null for an optional one
   not given), when that JSON is at most MAX_INPUTS_RECORD long: what a run used, read back by its owner.
 - an output is stored as files (archive: none), unless its datatype's storage says archive: tgz, in
@@ -67,6 +68,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -75,7 +77,9 @@ from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIGS_USED, MEMO_KEY,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
                                          ExternalStorage, Holds, JobName, Link, ParamValue, Parameter, Pipeline,
                                          PipelineInput, StacStorage, Step, TEMPLATE_SYNTAX, Tool,
-                                         Value, chosen_format, datatype_holds, datatype_patterns, fill, format_name,
+                                         Value, accepted_schemas, chosen_format, datatype_holds, datatype_patterns,
+                                         datatype_schemas,
+                                         fill, format_name,
                                          input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
                                          param_value_problem, value_problem, MAX_ITEMS)
@@ -480,7 +484,8 @@ def caller_read(where: str, url: object, reader: Reader | None) -> str:
 def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
                 data: Mapping[tuple[str, str], DataSource | DataType] | None = None, reader: Reader | None = None,
                 input_types: Mapping[str, str] | None = None, linked: Mapping[tuple[str, str], str] | None = None,
-                configs: Mapping[tuple[str, str], Config] | None = None, chosen: Mapping[str, Config] | None = None
+                configs: Mapping[tuple[str, str], Config] | None = None, chosen: Mapping[str, Config] | None = None,
+                schema_of: Mapping[str, EntryRef] | None = None
                 ) -> tuple[dict[str, ParamValue | None], dict[str, dict], list[str]]:
     """Where each of the tool's inputs comes from, for one step.
 
@@ -488,13 +493,14 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
     - scalars: input name -> value, for every non-file input (unset optional ones as None)
     - artifacts: input name -> Argo artifact source, for file/directory inputs that have one:
       {"s3": {"key": ...}} from a pipeline input or a hosted data source, {"from": "{{tasks...}}"} from a link;
-      and for config inputs that have one, {"raw": {"data": <config_file>}}
+      and for inputs that read a config and have one (reads_config), {"raw": {"data": <config_file>}}
     - reads: the keys in our bucket the step reads in place (dataset parameters), which its read keys cover
 
     `input_types` is the pipeline's input name -> parameter type: a dataset parameter reads in place only from a
     `dataset` pipeline input (whose value the caller's service checked as one), never from any other.
     `linked`: (step, output) -> the key of an earlier step's output that a dataset parameter reads in place.
-    `configs`: the registered configs by (id, version), for ConfigInput; `chosen`: config_inputs.
+    `configs`: the registered configs by (id, version), for ConfigInput; `chosen`: config_inputs; `schema_of`:
+    datatype_schemas, for a file parameter fed a config.
     """
     scalars: dict[str, ParamValue | None] = {}
     artifacts: dict[str, dict] = {}
@@ -502,10 +508,12 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
     where = f"step {step.name}"
     for param in tool.inputs:                      # the parameters, so unconnected ones get their default
         src = step.inputs.get(param.name)
-        if param.type == "config":
-            config = step_config(f"{where}.{param.name}", param, src, configs or {}, chosen or {})
+        if reads_config(param, src, input_types or {}):
+            config = step_config(f"{where}.{param.name}", param, src, configs or {}, chosen or {},
+                                 accepted_schemas(param, schema_of or {}) or [])
             if config is None:
-                scalars[param.name] = None          # optional and unconnected: argv needs every name
+                if param.type == "config":
+                    scalars[param.name] = None      # optional and unconnected: argv needs every name
             else:
                 artifacts[param.name] = {"raw": {"data": config_file(config.value)}}
             continue
@@ -553,10 +561,19 @@ def task_inputs(step: Step, tool: Tool, values: dict[str, ParamValue | None],
     return scalars, artifacts, reads
 
 
+def reads_config(param: Parameter, src: object, input_types: Mapping[str, str]) -> bool:
+    """Whether `param` reads a config: a config parameter, or a file parameter a config feeds (a registered one, or
+    a config pipeline input's: registry.check holds it to the schema the file's datatype names)."""
+    return param.type == "config" or (param.type == "file" and (
+        isinstance(src, ConfigInput) or isinstance(src, PipelineInput) and input_types.get(src.input) == "config"))
+
+
 def step_config(where: str, param: Parameter, src: object, configs: Mapping[tuple[str, str], Config],
-                chosen: Mapping[str, Config]) -> Config | None:
-    """The config a config parameter gets: the registered one a ConfigInput names, or the one a pipeline input
-    chose (config_inputs); None when nothing feeds it. UnsupportedForArgo for anything registry.check refuses."""
+                chosen: Mapping[str, Config], accepts: list[EntryRef] | None = None) -> Config | None:
+    """The config a parameter that reads one gets (reads_config): the registered one a ConfigInput names, or the
+    one a pipeline input chose (config_inputs); None when nothing feeds it. `accepts`: the schema versions it
+    takes (accepted_schemas; default: the parameter's own). UnsupportedForArgo for anything registry.check
+    refuses."""
     if isinstance(src, ConfigInput):
         config = configs.get(src.config.key())
         if config is None:
@@ -567,7 +584,7 @@ def step_config(where: str, param: Parameter, src: object, configs: Mapping[tupl
         config = None
     else:
         raise UnsupportedForArgo(f"{where}: a config parameter takes a config or a config input")
-    if config is not None and config.type not in param.schemas:
+    if config is not None and config.type not in (param.schemas if accepts is None else accepts):
         raise UnsupportedForArgo(f"{where}: {config.id} follows {config.type.id}@{config.type.version}, which "
                                  "the parameter doesn't accept")
     return config
@@ -796,10 +813,23 @@ def container_template(step: Step, tool: Tool, scalars: dict[str, ParamValue | N
 
 MEMO_VERSION = "hydrowf-memo/1"                    # in every memo key: a new one invalidates them all
 NO_KEY = object()
+
+
+class HeldBy(NamedTuple):
+    """An s3:// input inside a registered data source that no run wrote: its id@version, and the path below its
+    location ("" for the whole). Keyed as a DataInput naming it is (memo_input), so a link and a data block share
+    a key."""
+    data: str
+    path: str = ""
+
+
 # What an s3:// input is, for memo keys: (the memo key of the step that wrote it, that step's output, the path
-# below the output's location, "" for the whole output). hydrowf-ogc gives it from the produced_by of the data
-# source whose location covers the input; None when there is none.
-InputKey = Callable[[str], "tuple[str, str, str] | None"]
+# below the output's location, "" for the whole output), or HeldBy a registered data source no run wrote.
+# hydrowf-ogc gives it from the data source whose location covers the input; None when there is none. Equal keys
+# must mean equal bytes, and core checks neither answer, so the caller's service answers HeldBy only for hosted
+# data no run wrote, that no user can write over (platform/...), that the caller may use as a data block, with
+# path "" only when the input's key is exactly the data source's location (what a data block on it stages).
+InputKey = Callable[[str], "tuple[str, str, str] | HeldBy | None"]
 
 
 def memo_value(param: Parameter, value: ParamValue | None) -> ParamValue | None:
@@ -813,12 +843,15 @@ def memo_value(param: Parameter, value: ParamValue | None) -> ParamValue | None:
 
 def memo_input(param: Parameter, src: object, values: Mapping[str, ParamValue | None], keys: Mapping[str, str],
                input_key: InputKey | None, configs: Mapping[tuple[str, str], Config] | None = None,
-               chosen: Mapping[str, Config] | None = None) -> object:
+               chosen: Mapping[str, Config] | None = None, input_types: Mapping[str, str] | None = None,
+               schema_of: Mapping[str, EntryRef] | None = None) -> object:
     """What one input parameter contributes to its step's memo key, or NO_KEY when it makes the step keyless. An
     s3:// input naming a whole output counts as a link to it (the same bytes, the same entry); a file inside
-    one adds its path. A config counts by its value's hash (config_hash): the bytes the tool reads."""
-    if param.type == "config":
-        config = step_config(param.name, param, src, configs or {}, chosen or {})
+    one adds its path; one inside a registered data source no run wrote (HeldBy) counts as a DataInput naming it
+    does. A config counts by its value's hash (config_hash): the bytes the tool reads, as a config or a file."""
+    if reads_config(param, src, input_types or {}):
+        config = step_config(param.name, param, src, configs or {}, chosen or {},
+                             accepted_schemas(param, schema_of or {}) or [])
         return {"config": config_hash(config) if config else None}
     if isinstance(src, DataInput):
         return {"data": f"{src.data.id}@{src.data.version}"}
@@ -834,6 +867,8 @@ def memo_input(param: Parameter, src: object, values: Mapping[str, ParamValue | 
         found = input_key(value) if input_key else None
         if not found:
             return NO_KEY
+        if isinstance(found, HeldBy):
+            return {"data": found.data, **({"path": found.path} if found.path else {})}
         key, output, path = found
         return {"link": key, "output": output, **({"path": path} if path else {})}
     return {"value": memo_value(param, param.default)}
@@ -857,6 +892,8 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
     check_input_patterns(pipeline, values, tools, datatype_patterns(entries), datatype_holds(entries))
     configs = {(x.id, x.version): x for x in entries if isinstance(x, Config)}
     chosen = config_inputs(pipeline, values, entries)
+    input_types = {param.name: param.type for param in pipeline.inputs}
+    schema_of = datatype_schemas(entries)
     steps = {s.name: s for s in pipeline.steps}
     keys: dict[str, str] = {}
     for name in pipeline.order():
@@ -866,7 +903,8 @@ def step_keys(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str,
             continue
         memo_inputs = {}
         for param in tool.inputs:
-            entry = memo_input(param, step.inputs.get(param.name), values, keys, input_key, configs, chosen)
+            entry = memo_input(param, step.inputs.get(param.name), values, keys, input_key, configs, chosen,
+                               input_types, schema_of)
             if entry is NO_KEY:
                 break
             memo_inputs[param.name] = entry
@@ -1047,6 +1085,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     templates, tasks = [], []
     reads: dict[str, list[str]] = {}                # step -> the keys it reads in place
     input_types = {param.name: param.type for param in pipeline.inputs}
+    schema_of = datatype_schemas(entries)
     links_in_place = {(s, out) for s, out in in_place_links(pipeline, tools) if s not in skipped}
     gc = keep_strategies(pipeline, tools, list(keep))
     if links_in_place and not name:
@@ -1059,9 +1098,10 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     for step_name in pipeline.order():
         if planned := tools.get(steps[step_name].tool.key()):   # run or reused: its configs made what the run has
             for param in planned.inputs:
-                if param.type == "config" and (config := step_config(f"step {step_name}.{param.name}", param,
-                                                                     steps[step_name].inputs.get(param.name),
-                                                                     configs, chosen)):
+                src = steps[step_name].inputs.get(param.name)
+                if reads_config(param, src, input_types) and (config := step_config(
+                        f"step {step_name}.{param.name}", param, src, configs, chosen,
+                        accepted_schemas(param, schema_of) or [])):
                     used_configs[f"{step_name}/{param.name}"] = f"{config.id}@{config.version}"
         if step_name in skipped:                    # reused, or only reused steps read it: not run
             continue
@@ -1072,7 +1112,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         if "argo" not in tool.runs_on:
             raise UnsupportedForArgo(f"step {step_name}: {tool.id} does not run on argo")
         scalars, artifacts, step_reads = task_inputs(step, tool, values, data, reader, input_types, linked, configs,
-                                                     chosen)
+                                                     chosen, schema_of)
         ours = f"s3://{reader.bucket}/" if reader else ""
         if step_reads and any(isinstance(v, str) and v.startswith("s3://") and not v.startswith(ours)
                               for x in scalars.values() for v in (x if isinstance(x, list) else [x])):

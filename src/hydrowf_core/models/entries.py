@@ -344,6 +344,10 @@ class DataType(EntryBase):
     # no bucket): say how the path ends, '.+\\.gpkg'. Step links aren't checked.
     # Parameters name a datatype by id, so its newest version's pattern is the one checked (datatype_patterns)
     pattern: str | None = None
+    # a file of this datatype holds one JSON value of this schema: a config of that schema can feed a file parameter
+    # that carries it (written into the step as that file, as a config parameter's is). Like `pattern`, the newest
+    # version's is the one used (datatype_schemas)
+    config_schema: EntryRef | None = None
 
     @model_validator(mode="after")
     def check_pattern(self) -> DataType:
@@ -1176,6 +1180,22 @@ def datatype_holds(entries: Iterable[Entry]) -> dict[str, Holds]:
     return {i: d.holds for i, d in latest_datatypes(entries).items() if d.holds}
 
 
+def datatype_schemas(entries: Iterable[Entry]) -> dict[str, EntryRef]:
+    """{datatype id: the schema its files hold} from each datatype's latest version (a parameter names its datatype
+    by id)."""
+    return {i: d.config_schema for i, d in latest_datatypes(entries).items() if d.config_schema}
+
+
+def accepted_schemas(param: Parameter, schema_of: Mapping[str, EntryRef]) -> list[EntryRef] | None:
+    """The schema versions a config fed to `param` may follow: a config parameter's `schemas`, or the one a file
+    parameter's datatype names (`schema_of`: datatype_schemas); None when `param` takes no config."""
+    if param.type == "config":
+        return list(param.schemas)
+    if param.type == "file" and param.data in schema_of:
+        return [schema_of[param.data]]
+    return None
+
+
 def held_values(tool: Tool, holds_of: Mapping[str, Holds]) -> dict[str, str]:
     """{input name: the one value it may take}: for a tool from before its datatype held a name, a port whose whole
     path is "{p}" (holds_problems lets it through only when p's default is that name), so the folder keeps it."""
@@ -1190,6 +1210,8 @@ def input_patterns(pipeline: Pipeline, param: Parameter, tools: Mapping[tuple[st
     one name a held_values parameter takes (`holds_of`: datatype_holds; a Holds name is [A-Za-z0-9_.-], and
     only '.' is escaped: JSON Schema's ECMA regex refuses '\\-' under the u flag)."""
     found: list[str] = []
+    if param.type == "config":      # its value names a config (config_inputs checks it), even one fed to a file
+        return found
 
     def add(*patterns: str | None) -> None:
         found.extend(p for p in dict.fromkeys(patterns) if p and p not in found)
