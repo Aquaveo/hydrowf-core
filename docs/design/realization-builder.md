@@ -330,13 +330,17 @@ later run with the same feature, hydrofabric and subset type, in any pipeline us
 at that step and runs no pod for it. The same holds for `model-data` (same basin, dates, source and models).
 
 **The hydrofabric needs a key.** Today it is an `s3://` URL to an upload, which leaves `subset` keyless (an `s3://`
-input counts only by the produced_by of a published output that holds it): it would never be reused. Either:
-- (a) register the CONUS gpkg and graph as data sources and feed them to `subset` by `DataInput` (key: their
-  id@version) — no core change, but the pipeline fixes which hydrofabric it uses; or
-- (b) core: an `s3://` pipeline input held by a **registered** data source (not only a published output) counts by
-  that source's id@version — generic, keeps the input choosable; trusts a registered location not to change, as
-  `DataInput` already does.
-Recommended: (b), checked in the prototype (§12.6).
+input counts only by the produced_by of a published output that holds it): it would never be reused. Two ways give it
+one, and both are supported:
+- **A data block.** In a graph, the studio's data block is a `DataInput` (`{data: {id, version}}`), keyed by the data
+  source's id@version: memoizable with no core change. The graph's author picks the hydrofabric once.
+- **(b) a run input inside registered data** (core): an `s3://` pipeline input held by a **registered** data source
+  (not only a published output) counts by that source's id@version. A shipped pipeline keeps `hydrofabric` as an
+  input chosen at each run. It trusts a registered location not to change, as `DataInput` already does.
+
+Both need the CONUS gpkg and graph registered as data sources of the datatypes `subset` takes
+(`hydrowf/hydrofabric-gpkg`, `hydrowf/hydrofabric-graph`), one pair per deployment (the bucket differs). A URL no
+registered data source holds still runs, uncached.
 
 ### 12.4 Pipelines
 
@@ -393,8 +397,8 @@ New datatype `hydrowf/ngen-basin@1.0.0` (directory, the `ngen-run` layout holdin
   unchanged.
 - **ogc**: entries load and pass `check`; 0.12.0 and (E) render; run 2.5.0's script with and without a realization.
 - **live**: 0.12.0 twice on gage-01031510 with `basin` kept and published after the first: the second shows `subset`
-  `cached` (and `prepare-model-data` too with the same dates); (E) on the published basin; (F) with a saved
-  realization config.
+  `cached` (and `prepare-model-data` too with the same dates); the same with the hydrofabric as data blocks in a
+  studio graph; (E) on the published basin; (F) with a saved realization config.
 
 ### 12.7 Phases
 
@@ -402,6 +406,7 @@ New datatype `hydrowf/ngen-basin@1.0.0` (directory, the `ngen-run` layout holdin
 |---|---|---|
 | 5 | scratch | §12.6 prototype |
 | 6 | core | `Datatype.schema`; config → file parameter; (b); pins (registry, ogc, SDK) |
+| 7a | deployment | register the CONUS gpkg and graph as data sources (local: `my-bucket/hydrofabric/v2.2/`) |
 | 7 | ogc | datatypes, `ngiab-subset`, `ngiab-model-data`, builder 0.2.0, run 2.5.0, (C'), (E); live runs |
 | 4 | studio | "Save as config…" (prefilled from `Datatype.schema`); SDK pin; portal test by the user |
 
