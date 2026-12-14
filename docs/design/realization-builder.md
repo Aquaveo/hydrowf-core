@@ -86,8 +86,8 @@ client                                   hydrowf-ogc                            
   hydrowf-ogc's service account, as for data sources (`app.py`, the `produced_by` check extended to configs).
 - The step must have finished successfully; the job need not have (a fan-out branch that succeeded in a failed job can
   be saved).
-- SDK: `OgcClient.save_output_as_config(job, step, output, *, id, version, title, schema, description=None,
-  visibility=None) -> dict`.
+- SDK: `OgcClient.save_output_as_config(job_id, step, output, config: dict) -> dict`, `config` the body above (as
+  `publish_output` takes its entry).
 - Studio: a "Save as config…" button on each file output in a job's results and kept outputs. Its dialog asks id
   (namespace prefilled), version, title and schema (the schemas the caller can see); on success the configs list
   refreshes. No knowledge of which schema fits which output in v1.
@@ -213,7 +213,7 @@ own realization (calibration 0.3.0, simulation 0.7.0, evaluation 0.3.0, rerun 0.
 | saved file not JSON/YAML, not an object, or > 256 KiB | 400 with the reason; nothing published |
 | value doesn't follow the chosen schema | the registry's 400/422, passed through, with where it fails |
 | save from a directory output (`ngen_run`) | 400: only a file output becomes a config |
-| step not finished, or failed | 409: "step X hasn't written Y" |
+| step not finished, or failed | 404: "step X hasn't written Y" (as publishing a kept output) |
 | version already published | the registry's 409 |
 | someone else's job | 404 |
 | a client sets produced_by on a config | the registry's 403 |
