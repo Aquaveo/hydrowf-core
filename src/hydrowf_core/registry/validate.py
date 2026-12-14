@@ -15,7 +15,9 @@ The models validate each entry on its own. What needs other entries is here:
 - a config's value fits the schema version its `type` names; a config parameter's `schemas` are registered
   schemas; a config parameter is fed by a registered config of one of those schemas (ConfigInput), or by a
   pipeline input of type config whose schemas the tool parameter all accepts; nothing else feeds it (design
-  configs.md 4)
+  configs.md 4). A file parameter whose datatype names a schema (DataType.config_schema, its newest
+  version's) takes a config of that schema the same two ways, written into the step as that file; a datatype's
+  config_schema is a registered schema
 - a data source feeds a parameter when its `type` is the parameter's datatype and its driver can serve the parameter:
   external data a dataset parameter of a tool that declares `network: true` (the tool reads the URL in place);
   hosted STAC data a file or directory parameter (staged from its `location`: a key ending in "/", or one
@@ -31,9 +33,10 @@ from collections.abc import Iterable, Mapping
 
 from hydrowf_core.models.entries import (Config, ConfigInput, ConfigSchema, DataInput, DataSource, DataType, Entry,
                                          ExternalStorage, Holds, IcebergStorage, Link, Parameter, Pipeline,
-                                         PipelineInput, PLACEHOLDER, StacStorage, Step, Tool, Value, chosen_format,
-                                         config_problems, datatype_holds, held_values, param_value_problem, semver,
-                                         value_problem)
+                                         EntryRef, PipelineInput, PLACEHOLDER, StacStorage, Step, Tool, Value,
+                                         accepted_schemas, chosen_format, config_problems, datatype_holds,
+                                         datatype_schemas,
+                                         held_values, param_value_problem, semver, value_problem)
 
 
 def check(entries: Iterable[Entry]) -> list[str]:
@@ -62,6 +65,11 @@ def check(entries: Iterable[Entry]) -> list[str]:
                 problems.append(f"data {entry.id}@{entry.version}: {problem}")
         elif isinstance(entry, Pipeline):
             problems += check_pipeline(entry, by_key)
+        elif isinstance(entry, DataType) and entry.config_schema is not None and not isinstance(
+                by_key.get(entry.config_schema.key()), ConfigSchema):
+            ref = entry.config_schema
+            problems.append(f"datatype {entry.id}@{entry.version}: config_schema {ref.id}@{ref.version} is not a "
+                            "registered schema")
     return problems
 
 
@@ -134,24 +142,34 @@ def config_problem(config: Config, by_key: dict[tuple[str, str], Entry]) -> str 
     return None
 
 
-def config_input_problem(param: Parameter, src: ConfigInput, by_key: dict[tuple[str, str], Entry]) -> str | None:
-    """Why the config `src` names can't feed `param`: not a config parameter, not a registered config, or a schema
-    the parameter doesn't accept. Whether its value fits its schema is check()'s, once per config."""
-    if param.type != "config":
-        return f"a {param.type} parameter can't take a config"
+def no_config(param: Parameter) -> str:
+    """Why `param`, which accepted_schemas says takes no config, can't take one."""
+    if param.type == "file":
+        return f"a file parameter takes a config only when its datatype names a schema ({param.data} names none)"
+    return f"a {param.type} parameter can't take a config"
+
+
+def config_input_problem(param: Parameter, src: ConfigInput, by_key: dict[tuple[str, str], Entry],
+                         schema_of: Mapping[str, EntryRef]) -> str | None:
+    """Why the config `src` names can't feed `param`: a parameter that takes no config (accepted_schemas;
+    `schema_of`: datatype_schemas), not a registered config, or a schema the parameter doesn't accept. Whether its
+    value fits its schema is check()'s, once per config."""
+    accepts = accepted_schemas(param, schema_of)
+    if accepts is None:
+        return no_config(param)
     config = by_key.get(src.config.key())
     if not isinstance(config, Config):
         return f"{src.config.id}@{src.config.version} is not a registered config"
-    if config.type not in param.schemas:
-        accepted = ", ".join(f"{ref.id}@{ref.version}" for ref in param.schemas)
+    if config.type not in accepts:
+        accepted = ", ".join(f"{ref.id}@{ref.version}" for ref in accepts)
         return f"config {config.id} follows {config.type.id}@{config.type.version}; the parameter accepts {accepted}"
     return None
 
 
-def pipeline_config_problem(upstream: Parameter, param: Parameter) -> str | None:
-    """Why pipeline input `upstream` (a config parameter) can't feed the tool's config parameter `param`, or None.
-    A run passes the pipeline input any config of one of upstream.schemas; the tool takes one of param.schemas."""
-    refused = [f"{ref.id}@{ref.version}" for ref in upstream.schemas if ref not in param.schemas]
+def pipeline_config_problem(upstream: Parameter, accepts: list[EntryRef]) -> str | None:
+    """Why pipeline input `upstream` (a config parameter) can't feed a tool parameter taking configs of `accepts`
+    (accepted_schemas), or None. A run passes the pipeline input any config of one of upstream.schemas."""
+    refused = [f"{ref.id}@{ref.version}" for ref in upstream.schemas if ref not in accepts]
     if refused:   # subset, not overlap: a run may pass any of them, so the tool must take every one
         return f"it allows {', '.join(refused)}, which the tool doesn't accept"
     return None
@@ -174,6 +192,7 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
                 for name, param in pipeline_inputs.items()}
     steps = {s.name: s for s in p.steps}
     holds_of = datatype_holds(by_key.values())
+    schema_of = datatype_schemas(by_key.values())
     for s in p.steps:
         tool = tools.get(s.name)
         if tool is None:
@@ -190,7 +209,7 @@ def check_pipeline(p: Pipeline, by_key: dict[tuple[str, str], Entry]) -> list[st
                     problems.append(f"{where}: step {s.name}: required input {name!r} is not connected")
                 continue
             problem = source_problem(param, src, one_each if s.name in branch else pipeline_inputs, tools, by_key,
-                                     steps, tool)
+                                     steps, tool, schema_of)
             if not problem and name in held:
                 problem = held_problem(src, held[name], pipeline_inputs)
             if problem:
@@ -294,14 +313,15 @@ def format_problems(step: Step, tool: Tool) -> list[str]:
 
 def source_problem(param: Parameter, src: Value | PipelineInput | Link | DataInput | ConfigInput,
                    pipeline_inputs: dict[str, Parameter], tools: dict[str, Tool],
-                   by_key: dict[tuple[str, str], Entry], steps: dict[str, Step], tool: Tool) -> str | None:
-    """Why `src` can't feed `param` of `tool`, or None if it can."""
+                   by_key: dict[tuple[str, str], Entry], steps: dict[str, Step], tool: Tool,
+                   schema_of: Mapping[str, EntryRef]) -> str | None:
+    """Why `src` can't feed `param` of `tool`, or None if it can (`schema_of`: datatype_schemas)."""
     if isinstance(src, Value):
         return param_value_problem(param, src.value)
     if isinstance(src, DataInput):
         return data_input_problem(param, src, by_key, tool)
     if isinstance(src, ConfigInput):
-        return config_input_problem(param, src, by_key)
+        return config_input_problem(param, src, by_key, schema_of)
     if isinstance(src, PipelineInput):
         upstream = pipeline_inputs[src.input]          # declared: the Pipeline model checked it
         what = f"pipeline input {src.input}"
@@ -309,8 +329,11 @@ def source_problem(param: Parameter, src: Value | PipelineInput | Link | DataInp
         if upstream.many != param.many:                # a list is one word per item; a scalar is one word
             return (f"{what} is {'a list of ' if upstream.many else 'one '}{upstream.type}, the parameter takes "
                     f"{'a list' if param.many else 'one'}")
-        if upstream.type == param.type == "config":
-            problem = pipeline_config_problem(upstream, param)
+        if upstream.type == "config":
+            accepts = accepted_schemas(param, schema_of)
+            if accepts is None:
+                return f"{what} is a config input: {no_config(param)}"
+            problem = pipeline_config_problem(upstream, accepts)
             return f"{what}: {problem}" if problem else None
         if upstream.type == param.type and upstream.default is not None and param.pattern is not None and (
                 problem := param_value_problem(param, upstream.default)):

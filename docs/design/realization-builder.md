@@ -279,7 +279,7 @@ Three things a portal test of 0.11.0 showed:
 Core already hands a config to a step as a file: a config parameter's value is written into the workdir as JSON
 (`argo.py`, `config_file`, a raw artifact). What's new is letting a **file** parameter take a config too:
 
-- **`Datatype.schema`** (optional, a schema ref): "a file of this datatype holds a value of this schema". It also
+- **`DataType.config_schema`** (optional, a schema ref): "a file of this datatype holds a value of this schema". It also
   answers §9.1: the studio can offer "Save as config…" only on outputs whose datatype names a schema, and prefill it.
 - **Wiring** (`registry/validate.py`, `config_input_problem` and the pipeline-input check): a file parameter may be
   fed by a registered config (`ConfigInput`) or by a config pipeline input when its datatype names a schema and
@@ -305,7 +305,7 @@ Core already hands a config to a step as a file: a config parameter's value is w
 2.4.0 with one realization input: `realization` (file, data `hydrowf/ngen-realization-file@1.1.0`, optional, path
 `inputs/realization.json`). Given: it runs that realization; not given: the folder's own (as 2.4.0). The `--realization`
 argument, the "not both" rule and its test go. Output `realization` as 2.4.0.
-`hydrowf/ngen-realization-file@1.1.0`: 1.0.0 plus `schema: hydrowf/ngen-realization@2.0.0` (a datatype version never
+`hydrowf/ngen-realization-file@1.1.0`: 1.0.0 plus `config_schema: hydrowf/ngen-realization@2.0.0` (a datatype version never
 changes, so naming a schema is a new version). The builder's next version writes 1.1.0.
 
 ### 12.3 The preparation in two steps
@@ -339,7 +339,10 @@ one, and both are supported:
   input chosen at each run. It trusts a registered location not to change, as `DataInput` already does.
 
 Both need the CONUS gpkg and graph registered as data sources of the datatypes `subset` takes
-(`hydrowf/hydrofabric-gpkg`, `hydrowf/hydrofabric-graph`), one pair per deployment (the bucket differs). A URL no
+(`hydrowf/hydrofabric-gpkg`, `hydrowf/hydrofabric-graph`), one pair per deployment (the bucket differs). Hosted data
+lives under `platform/<ns>/<name>/<version>/…` (core's location rule), so the local copy at
+`my-bucket/hydrofabric/v2.2/` is copied there first. (b) answers only for such `platform/` data, which no user can
+write over: a user's data under `users/` stays uncached by URL (a data block on it is still keyed). A URL no
 registered data source holds still runs, uncached.
 
 ### 12.4 Pipelines
@@ -383,16 +386,21 @@ New datatype `hydrowf/ngen-basin@1.0.0` (directory, the `ngen-run` layout holdin
 | a config pipeline input allowing a schema the datatype doesn't name | `check` refuses the pipeline (subset rule, as config parameters) |
 | a basin published by someone else, public | reused (caller's own first, then public), as any memoized output |
 | a basin cut with a different subset type | another memo key: cut again |
-| `-f -r` on a folder `-s` alone made | must work (prototype) |
-| a basin outside VPU 01 | `ngiab-models` 0.4.0 passes `--vpu 01` fixed: `model-data` must take the VPU from the basin (prototype) |
+| `-f -r` on a folder `-s` alone made | works: the same files as today's two steps (§12.6) |
+| a basin outside VPU 01 | works: `--vpu 01` only gets past the CLI's input check (it wants a feature or a VPU) and skips its upstream lookup; with no `-s` it cuts nothing. `model-data` keeps it, with a comment |
 | the hydrofabric given as an unregistered `s3://` URL | runs, never cached (keyless), as today |
 
 ### 12.6 Testing plan
 
-- **Prototype** (preprocessor image, gage-01031510 and one basin outside VPU 01): `-s` alone, then `-f -r --models`
-  on its folder, gives the same `ngen-run` as today's two steps; where `-r` gets the VPU from; core (b) on a fake
-  registry: an `s3://` input inside a registered data source gets a key.
-- **core**: `Datatype.schema`; wiring accepted/refused per §12.5; a config rendered at a file parameter's path with
+- **Prototype (done 2026-12-14): YES.** In the pinned preprocessor image, `-s` alone (no network), then
+  `--vpu 01 -o ngen-run -f -r --models <all 9>` on a fresh folder holding only the cut basin (no CONUS file; network
+  on: forcings and model parameters are downloaded) gave the same folder as today's `preprocess` + `models`:
+  gage-01031510, Oct 2017 (96 files) and gage-12468500, VPU 17 (42 files): realization and model files byte-identical,
+  the gpkg's tables row for row, the forcings' data and attributes equal (only SQLite/HDF5 layout and the CLI's
+  command history differ). In core, an `s3://` input answered as held by a registered data source keys a step exactly
+  as a data block on it does. (Run outside Kubernetes on a tmpfs bind mount, the image hangs writing `forcings.nc`
+  unless `HDF5_USE_FILE_LOCKING=FALSE`; cluster runs don't.)
+- **core**: `DataType.config_schema`; wiring accepted/refused per §12.5; a config rendered at a file parameter's path with
   braces escaped; memo key and `hydrowf/configs` as for a config parameter; (b)'s key; every existing pipeline renders
   unchanged.
 - **ogc**: entries load and pass `check`; 0.12.0 and (E) render; run 2.5.0's script with and without a realization.
@@ -404,10 +412,10 @@ New datatype `hydrowf/ngen-basin@1.0.0` (directory, the `ngen-run` layout holdin
 
 | Phase | Repos | Work |
 |---|---|---|
-| 5 | scratch | §12.6 prototype |
-| 6 | core | `Datatype.schema`; config → file parameter; (b); pins (registry, ogc, SDK) |
+| 5 | scratch | §12.6 prototype (done 2026-12-14) |
+| 6 | core | `DataType.config_schema`; config → file parameter; (b); pins (registry, ogc, SDK) |
 | 7a | deployment | register the CONUS gpkg and graph as data sources (local: `my-bucket/hydrofabric/v2.2/`) |
 | 7 | ogc | datatypes, `ngiab-subset`, `ngiab-model-data`, builder 0.2.0, run 2.5.0, (C'), (E); live runs |
-| 4 | studio | "Save as config…" (prefilled from `Datatype.schema`); SDK pin; portal test by the user |
+| 4 | studio | "Save as config…" (prefilled from `DataType.config_schema`); SDK pin; portal test by the user |
 
 Size: not estimated here; the hours come from the task owner.
