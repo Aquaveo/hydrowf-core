@@ -306,7 +306,8 @@ Core already hands a config to a step as a file: a config parameter's value is w
 `inputs/realization.json`). Given: it runs that realization; not given: the folder's own (as 2.4.0). The `--realization`
 argument, the "not both" rule and its test go. Output `realization` as 2.4.0.
 `hydrowf/ngen-realization-file@1.1.0`: 1.0.0 plus `config_schema: hydrowf/ngen-realization@2.0.0` (a datatype version never
-changes, so naming a schema is a new version). The builder's next version writes 1.1.0.
+changes, so naming a schema is a new version). A tool names an output's datatype by id and the newest version
+applies, so builder 0.1.0 already writes 1.1.0: no 0.2.0 (it would only drop 0.1.0's cached results).
 
 ### 12.3 The preparation in two steps
 
@@ -318,7 +319,7 @@ folder. Split by what each depends on:
 |---|---|---|---|---|
 | `hydrowf/ngiab-subset@0.1.0` | `-s` | feature, subset_type, hydrofabric, hydrofabric_graph | `basin` (directory: the subset gpkg in an `ngen-run` layout) | yes |
 | `hydrowf/ngiab-model-data@0.1.0` | `-f -r --models` | basin, start/end date, source, precip_max_gap, nwm_gw, models | `ngen_run` (the prepared folder) | yes |
-| `hydrowf/ngen-realization-builder@0.2.0` | (§5.3) | chain | `realization` (`ngen-realization-file@1.1.0`) | yes |
+| `hydrowf/ngen-realization-builder@0.1.0` | (§5.3) | chain | `realization` (`ngen-realization-file`, newest: 1.1.0) | yes |
 
 All three run the same pinned preprocessor image. `hydrowf/hydrofabric-subset@0.1.0` (an early placeholder, image
 `ghcr.io/example/...`) is not reused.
@@ -414,8 +415,15 @@ New datatype `hydrowf/ngen-basin@1.0.0` (directory, the `ngen-run` layout holdin
 |---|---|---|
 | 5 | scratch | §12.6 prototype (done 2026-12-14) |
 | 6 | core | `DataType.config_schema`; config → file parameter; (b); pins (registry, ogc, SDK) |
-| 7a | deployment | register the CONUS gpkg and graph as data sources (local: `my-bucket/hydrofabric/v2.2/`) |
-| 7 | ogc | datatypes, `ngiab-subset`, `ngiab-model-data`, builder 0.2.0, run 2.5.0, (C'), (E); live runs |
+| 7a | deployment | register the CONUS gpkg and graph as data sources (done 2026-12-14: hydrowf-deploy `local/platform-data.yaml`) |
+| 7 | ogc | datatypes, `ngiab-subset`, `ngiab-model-data`, run 2.5.0, (C'), (E), (F) as `ngiab-realization-run@0.3.0`; live runs (done 2026-12-14) |
 | 4 | studio | "Save as config…" (prefilled from `DataType.config_schema`); SDK pin; portal test by the user |
+
+Phase 7 results (kind, 2026-12-14): 0.12.0 on gage-01031510 succeeded with `subset` keyed from the `platform/`
+hydrofabric URL; after its kept basin was published, the same run showed `subset` `cached` (no pod); (E) on that
+basin and (F) with a 2.0.0 config saved from a run succeeded. Seeding found that the registry loaded what an entry
+references without a datatype's `config_schema` (every such datatype refused) and seeded datatypes before schemas:
+fixed in hydrowf-registry. (F) takes 2.0.0 configs only (the datatype names 2.0.0); a 1.0.0 one is refused saying so.
+The studio data-block variant of the cached-subset check is still to do with phase 4.
 
 Size: not estimated here; the hours come from the task owner.
