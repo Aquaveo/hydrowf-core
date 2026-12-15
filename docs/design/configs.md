@@ -111,7 +111,10 @@ entry.
 - `value` is a JSON object, at most 256 KiB as JSON and 32 levels deep (checked by the model).
 - **The value is valid for its schema**: a check across entries (`registry.check`), as a data source's place is
   checked against its datatype, since it needs the schema entry.
-- A config is never withdrawn in v1. Versions are immutable, as for tools and pipelines.
+- Versions are immutable, as for tools and pipelines. Since 2026-12-15 the namespace's owners may withdraw a
+  config (as any entry), once nothing that isn't withdrawn references it: a pipeline before its configs, a config
+  before its schema. Withdrawn, it leaves listings and new references; read by id and version it still answers,
+  so past jobs and memo keys that name it still resolve (hydrowf-registry store.withdraw).
 - `produced_by` (optional): the job step whose file output the value was read from, when hydrowf-ogc saved a
   job's output as a config (design realization-builder.md 4). The registry takes it only from hydrowf-ogc, as a
   data source's.
