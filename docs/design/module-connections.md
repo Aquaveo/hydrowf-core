@@ -1,7 +1,7 @@
 # Choosing how a model chain's modules connect
 
-Status: accepted 2026-12-15; built in hydrowf-ogc (`registry/entries.yaml`, `tools/ngen-catalog/probe.py`,
-`tests/test_module_connections.py`). Follows realization-builder.md (the model chain and the builder).
+Status: accepted 2026-12-15; built in hydrowf-ogc (`registry/entries.yaml`,
+`tests/test_module_connections.py`) and hydrowf-tools (`nextgen/ngiab-run/catalog/probe.py`). Follows realization-builder.md (the model chain and the builder).
 
 ## 1. What we have today
 
@@ -100,7 +100,7 @@ converts them; `null` is a string UDUNITS can't read (`none`, `unitless`), whose
 builder's image has no units library, so the probe computes the groups in the ngen image and the builder compares
 labels.
 
-**Made by** `tools/ngen-catalog/probe.py` (hydrowf-ogc), run by a maintainer once per NGIAB image, in a container of
+**Made by** `nextgen/ngiab-run/catalog/probe.py` (hydrowf-tools), run by a maintainer once per NGIAB image, in a container of
 that image, on a run folder ngiab-models prepared:
 
 ```
