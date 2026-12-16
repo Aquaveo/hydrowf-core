@@ -38,20 +38,15 @@ comments and docstring examples.
 ```
 hydrowf-tools/
 ├── nextgen/
-│   ├── ngiab-run/                  NEW Dockerfile: FROM awiciroh/ciroh-ngen-image@<digest>, + ngiab_run.py
-│   │   ├── Dockerfile, ngiab_run.py, ngiab-run.cwl, README.md, tests/
-│   ├── ngen-realization-builder/   NEW image: FROM ghcr.io/aquaveo/ngiab-preprocess@<digest>, + build_realization.py
-│   │   ├── Dockerfile, build_realization.py, README.md, tests/   (builder + connection tests)
-│   ├── ngiab-models-catalog/       NEW image: FROM ghcr.io/aquaveo/ngiab-run@<digest>, + probe.py
-│   │   ├── Dockerfile, probe.py, README.md
+│   ├── ngiab-run/                  NEW Dockerfile: the ngen image (by digest) + ngiab_run.py
+│   ├── ngen-realization-builder/   NEW image: the NGIAB preprocessor (by digest) + build_realization.py
+│   ├── ngiab-models-catalog/       NEW image: the same ngen image + probe.py
 │   ├── ... (cng-to-ngen, ngiab-preprocess, ngiab-to-cng, ngiab-calibrate, ngiab-teehr as today)
-│   ├── entries.yaml                the NextGen dev seed: tools, datatypes, schemas, configs, data, pipelines
-│   └── tests/                      pipeline tests: render, overrides, split (from hydrowf-ogc)
-├── evaluation/
-│   ├── teehr-evaluate/  (as today)
-│   ├── entries.yaml                the TEEHR dev seed
-│   └── tests/                      test_teehr_pipelines (from hydrowf-ogc)
+│   └── entries.yaml                the NextGen dev seed: tools, datatypes, schemas, configs, data, pipelines
+├── evaluation/entries.yaml         the TEEHR dev seed (teehr-evaluate as today)
 ├── fim/entries.yaml                hydrowf/fim.depth-grids
+├── tests/                          the content tests (from hydrowf-ogc), seed.py, test_seed.py, fixtures/
+├── pyproject.toml                  the tests' environment: hydrowf-core, pytest
 └── docs/design/                    realization-builder.md, module-connections.md (from hydrowf-core)
 ```
 
@@ -63,9 +58,12 @@ hydrowf-tools/
   NextGen uses TEEHR's entries (`ngiab-to-cng` writes `teehr-timeseries`, `ngiab-evaluation` runs `teehr-evaluate`),
   and TEEHR and FIM use no one else's. Seeding skips what is stored, so the order only matters on an empty
   registry.
-- **Tests.** hydrowf-tools CI gets a pytest job: `uv run pytest nextgen evaluation`, with hydrowf-core
-  (git-pinned) for `render` and the entry models. Tests that start the ngen image stay marked as integration, as
-  today. The content depends on the platform; the platform never depends on the content.
+- **Tests.** One `tests/` folder at the top, since the TEEHR tests render NextGen's `ngiab-evaluation` and every
+  test needs the whole seed. `tests/seed.py` loads the three files together and checks them with hydrowf-core
+  (git-pinned). A `test` workflow runs pytest and flake8. The content depends on the platform; the platform never
+  depends on the content.
+- **The catalog image** is built `FROM` the same ngen image digest as `ngiab-run`, not `FROM` the `ngiab-run` image:
+  the model libraries are the same, and a pull request can build both before either is published.
 
 ## 4. What changes in the entries
 
@@ -115,10 +113,10 @@ Step 3 waits for step 2: until the seed is in hydrowf-tools, the dev registry ha
 
 1. **Test fixtures in platform repos** may keep realistic shapes (an `ngen-run` datatype, a `run` step) as test
    data. They never read the shipped seed, and nothing ships from them. Renaming every fixture to neutral names is
-   churn for no behaviour change, so it isn't part of this. Proposed.
+   churn for no behaviour change, so it isn't part of this.
 2. **The ogc image ships no entries**, and its default config has no processes. A dev without a registry service
-   mounts a seed file. Proposed.
+   mounts a seed file.
 3. **NextGen designs move to hydrowf-tools `docs/design/`**, with a line left in hydrowf-core pointing there.
-   Platform designs (configs, namespaces, user data, formats) stay in core and keep their examples. Proposed.
-4. **The catalog probe becomes an image** `FROM` the `ngiab-run` image it describes, so the catalog always matches
-   the image the pipelines run. Proposed.
+   Platform designs (configs, namespaces, user data, formats) stay in core and keep their examples.
+4. **The catalog probe becomes an image** on the same ngen image as `ngiab-run`, so the catalog describes the model
+   libraries the pipelines run.
