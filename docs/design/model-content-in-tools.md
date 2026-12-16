@@ -59,8 +59,9 @@ hydrowf-tools/
   today. A tool entry pins the pushed digest.
 - **Entries.** The seed files hold the same entries as `registry/entries.yaml`, split by group. Old versions
   move unchanged, embedded scripts included: the registry stores them as they are, and runs of them keep working.
-- **Order.** `hydrowf_registry.seed` takes one file. Dev setup seeds `nextgen/`, then `evaluation/`, then `fim/`
-  (TEEHR pipelines use NextGen datatypes). Seeding skips what is stored, so the order only matters on an empty
+- **Order.** `hydrowf_registry.seed` takes one file. Dev setup seeds `evaluation/`, then `fim/`, then `nextgen/`:
+  NextGen uses TEEHR's entries (`ngiab-to-cng` writes `teehr-timeseries`, `ngiab-evaluation` runs `teehr-evaluate`),
+  and TEEHR and FIM use no one else's. Seeding skips what is stored, so the order only matters on an empty
   registry.
 - **Tests.** hydrowf-tools CI gets a pytest job: `uv run pytest nextgen evaluation`, with hydrowf-core
   (git-pinned) for `render` and the entry models. Tests that start the ngen image stay marked as integration, as
