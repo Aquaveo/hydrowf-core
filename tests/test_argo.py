@@ -185,6 +185,27 @@ def test_a_path_an_input_fills_may_have_folders():
     assert template(workflow, "step-s")["outputs"]["artifacts"][0]["path"] == "/work/runs/ngen-run"
 
 
+def test_a_file_input_inside_a_directory_inputs_path_is_its_own_artifact():
+    """A run step takes a folder and a file mounted over one of its files (hydrowf-tools' ngiab-run 3.0.0
+    gets the prepared realization this way): both are staged, the file at its path inside the folder's."""
+    entries = ENTRIES.validate_python([
+        {"kind": "tool", "id": "hydrowf/make", "version": "0.1.0", "title": "make", "image": "busybox:1.36",
+         "outputs": [{"name": "folder", "type": "directory", "data": "hydrowf/d", "path": "ngen-run"},
+                     {"name": "file", "type": "file", "data": "hydrowf/f", "path": "realization.json"}]},
+        {"kind": "tool", "id": "hydrowf/run", "version": "0.1.0", "title": "run", "image": "busybox:1.36",
+         "inputs": [{"name": "folder", "type": "directory", "data": "hydrowf/d", "path": "ngen-run"},
+                    {"name": "file", "type": "file", "data": "hydrowf/f",
+                     "path": "ngen-run/config/realization.json"}]},
+        {"kind": "pipeline", "id": "hydrowf/p", "version": "0.1.0", "title": "p",
+         "steps": [{"name": "a", "tool": {"id": "hydrowf/make", "version": "0.1.0"}},
+                   {"name": "b", "tool": {"id": "hydrowf/run", "version": "0.1.0"},
+                    "inputs": {"folder": {"step": "a", "output": "folder"},
+                               "file": {"step": "a", "output": "file"}}}]},
+    ])
+    artifacts = template(render(entries[-1], entries, {}), "step-b")["inputs"]["artifacts"]
+    assert sorted(a["path"] for a in artifacts) == ["/work/ngen-run", "/work/ngen-run/config/realization.json"]
+
+
 def test_an_input_must_match_its_params_pattern():
     pipeline = with_pattern("start_date", r"\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?")
     render(pipeline, ENTRY_LIST, INPUTS, ENTRYPOINTS.get)                     # 2017-10-01 matches
