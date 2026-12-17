@@ -66,6 +66,43 @@ def test_a_wrong_hint_fails_the_publish_with_why(change, message):
                                      "json_schema": chain(**change)})
 
 
+def odd(**props):
+    """chain() with some of its top-level properties replaced."""
+    schema = chain()
+    schema["properties"] = {**schema["properties"], **props}
+    return schema
+
+
+@pytest.mark.parametrize(("schema", "message"), [
+    ({"type": "object", "x-hydrowf-graph": "x"}, "x-hydrowf-graph: 'x' is not of type 'object'"),
+    ({"type": "object", "x-hydrowf-graph": []}, "is not of type 'object'"),
+    (odd(models={"type": "array", "items": True}), "holds names"),
+    (odd(models={"type": "array", "items": {"enum": [1, 2]}}), "holds names"),
+    (odd(models={"type": ["array", "null"], "items": {"type": "string"}}), "is not an array property"),
+    (odd(models=True), "is not an array property"),
+    (odd(connections={"type": "array", "items": True}), "are objects (type: object)"),
+    (odd(connections={"type": "array", "items": {"properties": ROW["properties"]}}), "are objects"),
+    ({**chain(), "x-hydrowf-graph": {"nodes": "/models", "edges": "/connections", "sources": ["forcing\n"],
+                                     "from": "from", "to": "model"}}, "x-hydrowf-graph sources/0:"),
+])
+def test_odd_shapes_are_refused_never_crash(schema, message):
+    assert message in graph_problem(schema)
+
+
+def test_the_map_shape_needs_its_separator():
+    schema = {"type": "object", "properties": {"models": {"type": "array", "items": {"type": "string"}},
+                                               "wiring": {"type": "object"}},
+              "x-hydrowf-graph": {"nodes": "/models", "edges": "/wiring"}}
+    assert "take a separator" in graph_problem(schema)
+
+
+def test_a_problem_inside_a_group_says_so():
+    schema = chain()
+    group = schema["properties"]["groups"]["items"]["properties"]
+    group["connections"] = {"type": "array", "items": {"type": "object", "properties": {"model": {"type": "string"}}}}
+    assert graph_problem(schema).endswith("in each of /groups")
+
+
 def test_group_label_needs_groups():
     assert "group_label names a field of groups" in graph_problem(chain(groups=None))
 

@@ -77,8 +77,10 @@ reason:
 - Any other `x-hydrowf-*` key at the top level is refused (a typo would otherwise be ignored silently). Other `x-`
   keys are left alone.
 - Each pointer resolves through the schema's `properties` (following `$ref` to `$defs`) to the right type: `nodes`
-  to an array of strings or enums; `edges` to an array of objects (list) or an object (map); `groups` to an array of
-  objects in which `nodes` and `edges` resolve too.
+  to an array of strings (`type: string`, or an `enum` of strings); `edges` to an array whose items say
+  `type: object` (list) or an object (map); `groups` to an array of objects in which `nodes` and `edges` resolve too.
+  A `$ref` is followed alone: keywords beside it, and `allOf`, aren't read, so the properties a hint names are
+  written plainly (directly or in a `$defs` entry).
 - `from`, `to` and the ports are properties of the edge items; `group_label` a property of the group items.
 - List shape needs `from` and `to`; map shape needs `separator` and has no `from`, `to` or ports.
 - `defaults` is an entry id (`<namespace>/<name>`); whether it exists is not checked (a missing one only hides

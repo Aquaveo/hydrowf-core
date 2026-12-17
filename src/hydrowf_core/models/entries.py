@@ -1049,8 +1049,9 @@ def schema_problem(json_schema: dict) -> str | None:
 # x-hydrowf-graph (design graph-hint.md): a schema says where its configs' nodes and edges are, for clients to draw.
 # Never part of validation; checked here so a wrong hint fails the publish instead of showing nothing.
 GRAPH_KEY = "x-hydrowf-graph"
-_POINTER = {"type": "string", "pattern": "^(/[A-Za-z0-9_.-]{1,64}){1,8}$"}    # plain keys: no ~ escapes
-_FIELD = {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+# \Z, not $: jsonschema matches with Python's re, where $ also takes a trailing newline (GRAPH_HINT is never published)
+_POINTER = {"type": "string", "pattern": r"^(/[A-Za-z0-9_.-]{1,64}){1,8}\Z"}    # plain keys: no ~ escapes
+_FIELD = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]{1,64}\Z"}
 GRAPH_HINT = {"type": "object", "required": ["nodes", "edges"], "additionalProperties": False, "properties": {
     "nodes": _POINTER, "edges": _POINTER, "groups": _POINTER,
     "from": _FIELD, "to": _FIELD, "from_port": _FIELD, "to_port": _FIELD, "group_label": _FIELD,
@@ -1064,7 +1065,9 @@ _GRAPH_VALIDATOR = jsonschema.Draft202012Validator(GRAPH_HINT)
 def graph_problem(json_schema: dict) -> str | None:
     """Why the schema's x-hydrowf-graph can't be read, or None (none, or a good one): no other x-hydrowf-* key at
     the top level; the hint as GRAPH_HINT says; its pointers resolve through the schema's properties (and $defs) to
-    the right types; its fields are properties of what they name (design graph-hint.md §4)."""
+    the right types; its fields are properties of what they name (design graph-hint.md §4). Only on a schema the rest
+    of schema_problem accepted: it follows $refs without checking them, so cyclic $defs would never end. $ref is
+    followed alone (keywords beside it, and allOf, aren't read), as the design says."""
     if other := next((k for k in json_schema if k.startswith("x-hydrowf-") and k != GRAPH_KEY), None):
         return f"{other} is not a hydrowf keyword: the one a schema takes is {GRAPH_KEY}"
     if GRAPH_KEY not in json_schema:
@@ -1092,18 +1095,23 @@ def graph_problem(json_schema: dict) -> str | None:
         nodes, edges = at(root, hint["nodes"]), at(root, hint["edges"])
         if nodes is None or nodes.get("type") != "array":
             return f"{GRAPH_KEY} nodes: {hint['nodes']} is not an array property{where}"
-        if not (deref(nodes.get("items")).get("type") == "string" or "enum" in deref(nodes.get("items"))):
+        names = deref(nodes.get("items"))
+        if not (names.get("type") == "string"
+                or isinstance(names.get("enum"), list) and all(isinstance(n, str) for n in names["enum"])):
             return f"{GRAPH_KEY} nodes: {hint['nodes']} holds names (strings){where}"
         if edges is None or edges.get("type") not in ("array", "object"):
             return f"{GRAPH_KEY} edges: {hint['edges']} is not an array or object property{where}"
         ends = [k for k in ("from", "to", "from_port", "to_port") if k in hint]
         if edges["type"] == "object":                      # the map shape: "target<sep>port": "source<sep>port"
             if ends or "separator" not in hint:
-                return f"{GRAPH_KEY}: edges as a map take a separator, and no from, to or ports"
+                return f"{GRAPH_KEY}: edges as a map take a separator, and no from, to or ports{where}"
             return None
         if "from" not in hint or "to" not in hint:
-            return f"{GRAPH_KEY}: edges as a list name their from and to fields"
-        fields = deref(edges.get("items")).get("properties", {})
+            return f"{GRAPH_KEY}: edges as a list name their from and to fields{where}"
+        items = deref(edges.get("items"))
+        if items.get("type") != "object":
+            return f"{GRAPH_KEY} edges: the items of {hint['edges']} are objects (type: object){where}"
+        fields = items.get("properties", {})
         if missing := next((hint[k] for k in ends if hint[k] not in fields), None):
             return f"{GRAPH_KEY}: {missing} is not a property of the items of {hint['edges']}{where}"
         return None
