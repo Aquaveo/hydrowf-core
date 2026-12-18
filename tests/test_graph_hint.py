@@ -112,3 +112,115 @@ def test_a_misspelt_hydrowf_keyword_is_refused():
     schema["x-hydrowf-grpah"] = schema.pop("x-hydrowf-graph")
     assert graph_problem(schema) == ("x-hydrowf-grpah is not a hydrowf keyword: "
                                      "the one a schema takes is x-hydrowf-graph")
+
+
+# The inputs shape (revision 2, §2.1): a realization's modules each list their inputs; a catalog says what each gives.
+MODULE = {"type": "object", "properties": {"params": {"type": "object", "properties": {
+    "model_type_name": {"type": "string"},
+    "variables_names_map": {"type": "object", "additionalProperties": {"type": "string"}}}}}}
+INPUTS = {"root": "/global", "nodes": "/formulations/0/params/modules", "node_name": "/params/model_type_name",
+          "node_inputs": "/params/variables_names_map", "catalog": "hydrowf/ngiab-ciroh-models-catalog",
+          "sources": ["forcing"], "groups": "/catchments"}
+
+
+def realization(**hint):
+    """A schema shaped like ngen-realization 2.0.1: modules under global's first formulation, catchments a map."""
+    group = {"type": "object", "properties": {"formulations": {"type": "array", "items": {
+        "type": "object", "properties": {"params": {"type": "object", "properties": {
+            "modules": {"type": "array", "items": {"$ref": "#/$defs/module"}}}}}}}}}
+    return {"type": "object", "$defs": {"module": MODULE, "group": group},
+            "properties": {"global": {"$ref": "#/$defs/group"},
+                           "catchments": {"type": "object", "additionalProperties": {"$ref": "#/$defs/group"}}},
+            "x-hydrowf-graph": {k: v for k, v in {**INPUTS, **hint}.items() if v is not None}}
+
+
+def test_a_realization_s_inputs_hint_is_accepted_and_published():
+    assert graph_problem(realization()) is None
+    assert graph_problem(realization(node_inputs=None, groups=None, root=None,
+                                     nodes="/global/formulations/0/params/modules")) is None
+    entry = ConfigSchema.model_validate({"kind": "schema", "id": "hydrowf/realization", "version": "2.0.1",
+                                         "title": "r", "json_schema": realization()})
+    assert entry.json_schema["x-hydrowf-graph"]["catalog"] == "hydrowf/ngiab-ciroh-models-catalog"
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"node_name": None}, "names its node_name"),
+    ({"catalog": None}, "names its catalog"),
+    ({"edges": "/x"}, "has no edges"),
+    ({"defaults": "hydrowf/x"}, "has no defaults"),
+    ({"ordered": True}, "has no ordered"),
+    ({"root": "/nope"}, "root: /nope is not an object property"),
+    ({"nodes": "/formulations/0/params"}, "is not an array property"),
+    ({"nodes": "/formulations"}, "node_name: /params/model_type_name is not a string property of each node"),
+    ({"node_name": "/params/variables_names_map"}, "is not a string property"),
+    ({"node_inputs": "/params/model_type_name"}, "node_inputs: /params/model_type_name is not an object"),
+    ({"catalog": "ngiab"}, "catalog: 'ngiab' is not an entry id"),
+    ({"groups": "/global"}, "groups: /global is not a map of objects"),
+    ({"groups": "/catchments/x"}, "is not an array of objects, or a map of them"),
+    ({"group_label": "id"}, "labelled by their keys"),
+])
+def test_a_wrong_inputs_hint_fails_the_publish_with_why(change, message):
+    assert message in graph_problem(realization(**change))
+    with pytest.raises(ValidationError, match="x-hydrowf-graph"):
+        ConfigSchema.model_validate({"kind": "schema", "id": "hydrowf/realization", "version": "2.0.1",
+                                     "title": "r", "json_schema": realization(**change)})
+
+
+def test_a_list_hint_still_needs_its_edges():
+    assert "edges is required" in graph_problem(chain(edges=None))
+
+
+def test_an_inputs_problem_inside_a_map_group_says_so():
+    schema = realization()
+    schema["properties"]["catchments"] = {"type": "object", "additionalProperties": {
+        "type": "object", "properties": {"formulations": {"type": "array", "items": {"type": "object"}}}}}
+    assert graph_problem(schema).endswith("in each of /catchments")
+
+
+def test_node_inputs_alone_makes_it_the_inputs_shape():
+    hint = {"nodes": "/global/formulations/0/params/modules", "node_inputs": "/params/variables_names_map"}
+    assert "names its node_name" in graph_problem({**realization(), "x-hydrowf-graph": hint})
+
+
+def test_list_and_map_hints_take_no_root_and_no_map_groups_as_before():
+    assert "root is for the inputs shape" in graph_problem(chain(root="/groups"))
+    schema = chain()
+    schema["properties"]["groups"] = {"type": "object", "additionalProperties": schema["properties"]["groups"]["items"]}
+    assert graph_problem(schema) == "x-hydrowf-graph groups: /groups is not an array of objects"
+
+
+def test_a_numbered_segment_steps_into_an_array_in_any_shape():
+    schema = chain(nodes="/groups/0/models", groups=None, group_label=None)
+    assert graph_problem(schema) is None
+    assert "is not an array property" in graph_problem(chain(nodes="/models/0/x", groups=None, group_label=None))
+
+
+def odd_module(module):
+    """realization() whose modules' items are `module`."""
+    schema = realization()
+    schema["$defs"]["module"] = module
+    return schema
+
+
+@pytest.mark.parametrize(("schema", "message"), [
+    (odd_module(True), "holds objects (type: object)"),
+    (odd_module({"type": "string"}), "holds objects (type: object)"),
+    (odd_module({"type": "object", "properties": {"params": {"type": "object", "properties": {
+        "model_type_name": {"enum": ["CFE", 3]}}}}}), "node_name: /params/model_type_name is not a string"),
+    ({**realization(), "properties": {**realization()["properties"], "global": {"type": "array"}}},
+     "root: /global is not an object property"),
+    ({**realization(), "properties": {**realization()["properties"],
+                                      "catchments": {"type": "object", "additionalProperties": True}}},
+     "is not a map of objects"),
+    ({**realization(), "properties": {**realization()["properties"],
+                                      "catchments": {"type": "object", "additionalProperties": False}}},
+     "is not a map of objects"),
+])
+def test_odd_inputs_shapes_are_refused_never_crash(schema, message):
+    assert message in graph_problem(schema)
+
+
+def test_node_name_may_be_an_enum_of_strings():
+    enum = {"type": "object", "properties": {"params": {"type": "object", "properties": {
+        "model_type_name": {"enum": ["CFE", "NoahOWP"]}, "variables_names_map": {"type": "object"}}}}}
+    assert graph_problem(odd_module(enum)) is None
