@@ -147,7 +147,7 @@ reason:
   defaults, §3).
 - Inputs shape (`node_name`, `node_inputs` or `catalog` given): `node_name` and `catalog` are required; `edges`, `from`, `to`,
   the ports, `separator`, `ordered` and `defaults` are refused. `root` resolves to an object; `nodes` (from the root,
-  and from a group item) to an array of objects; `node_name` to a string and `node_inputs` to an object, within the
+  and from a group item) to an array of objects; `node_name` to a string (or an enum of strings) and `node_inputs` to an object, within the
   node items. `groups` may resolve to an object whose `additionalProperties` hold the nodes. `catalog` is an entry
   id, not checked to exist. `root` and map groups are refused in the list and map shapes, which don't read them.
 - In any shape, a pointer segment that is a number steps into an array's `items` (clients already index arrays).
