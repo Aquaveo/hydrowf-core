@@ -1074,7 +1074,7 @@ GRAPH_HINT = {"type": "object", "required": ["nodes"], "additionalProperties": F
     "sources": {"type": "array", "maxItems": 16, "uniqueItems": True, "items": _FIELD},
     "ordered": {"type": "boolean"},
     "defaults": {"type": "string", "maxLength": 103}}}
-_LIST_OR_MAP = ("edges", "from", "to", "from_port", "to_port", "separator", "ordered", "defaults")   # not in the inputs shape
+_LIST_OR_MAP = ("edges", "from", "to", "from_port", "to_port", "separator", "ordered", "defaults")   # not inputs shape
 _GRAPH_VALIDATOR = jsonschema.Draft202012Validator(GRAPH_HINT)
 
 
