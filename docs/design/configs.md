@@ -228,11 +228,11 @@ to the caller, and has one of the input's schemas before the job starts.
     back into the step it drew.
   - A branch step's name is at most 37 characters (its copies' names are step names of 40), and no step, input or
     output may be named like a copy (`<step>-<n>`, `<input>_<n>`, `<output>_<n>`).
-- A step with configs comes to at most 120 KiB as Argo hands its template to the pod (Go's JSON, where `<`, `>`
-  and `&` take 6 bytes each): past about 128 KiB Argo moves the template into a ConfigMap its service account
-  may not create (on kind, a 200 KB config and a 60 KB config of `<` never started). A later platform change
-  lets Argo create ConfigMaps and lifts this. A run's come to at most 1 MiB
-  (each step carries its own copy). Configs up to 256 KiB can be registered; the larger ones wait for that.
+- A step's configs ride in its template, which Argo hands to the pod in one environment variable; past about
+  128 KiB (Linux's limit for one string) Argo stores it in a ConfigMap the Workflow owns, so it goes with the run.
+  The platform lets Argo's controller create ConfigMaps in the workflow namespace (hydrowf-deploy
+  `local/argo-offload.yaml`; on kind a 200 KB config and a 60 KB config of `<` ran). A run's configs come to at
+  most 1 MiB (each step carries its own copy), so any config up to 256 KiB runs.
 - **The memo key includes a hash of the config's value** (sha256 of its JSON with sorted keys), so two
   configs, even two with the same id across a future inline path, never share a cached result.
 - 256 KiB per config keeps a run's workflow object small: Argo stores the workflow in Kubernetes (etcd caps

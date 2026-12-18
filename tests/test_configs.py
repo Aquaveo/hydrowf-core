@@ -384,12 +384,12 @@ def test_a_config_pipeline_input_is_checked(given, message):
         render_step(*entries, inputs={"settings": given})
 
 
-def test_a_step_s_config_files_are_bounded():
+def test_a_step_takes_a_config_past_argo_s_env_limit():
+    """Past 128 KiB Argo moves a step's template into a ConfigMap, which the platform lets it create (hydrowf-deploy
+    argo-offload.yaml; checked on kind: a 200 KB config and a 60 KB config of < ran): only the run's total is capped."""
     loose = {**SCHEMA, "json_schema": {"type": "object"}}
-    for text in ("x" * 130_000, "<" * 25_000):           # Argo's JSON writes each < as 6 bytes
-        with pytest.raises(UnsupportedForArgo, match="as Argo hands it to the pod: at most 122880"):
-            render_step(loose, {**CONFIG, "value": {"text": text}}, TOOL, pipeline({"config": CONFIG_REF}))
-    render_step(loose, {**CONFIG, "value": {"text": "x" * 110_000}}, TOOL, pipeline({"config": CONFIG_REF}))
+    for text in ("x" * 200_000, "<" * 60_000):
+        render_step(loose, {**CONFIG, "value": {"text": text}}, TOOL, pipeline({"config": CONFIG_REF}))
 
 
 def test_a_run_s_config_files_are_bounded_together():
