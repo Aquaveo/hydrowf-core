@@ -121,8 +121,31 @@ def test_public_external_urls_pass(url):
     assert ENTRIES.validate_python([external(url)])[0].url == url
 
 
+# ---- tags: set per version, at most 10, each lowercase words joined by hyphens
+
+
+def test_tags_default_to_none_and_keep_their_order():
+    assert ENTRIES.validate_python([TOOL])[0].tags == []
+    tags = ["nextgen", "snow-17", "a1"]
+    assert ENTRIES.validate_python([{**TOOL, "tags": tags}])[0].tags == tags
+
+
+@pytest.mark.parametrize("bad, message", [
+    (["NextGen"], "pattern"), (["snow 17"], "pattern"), (["-snow"], "pattern"), (["snow--17"], "pattern"),
+    ([""], "pattern"),
+    (["x" * 41], "at most 40"),
+    ([f"t{i}" for i in range(11)], "at most 10"),
+    (["nextgen", "nextgen"], "listed twice"),
+], ids=["upper", "space", "leading-hyphen", "double-hyphen", "empty", "long", "eleven", "twice"])
+def test_bad_tags_are_rejected(bad, message):
+    with pytest.raises(ValidationError, match=message):
+        ENTRIES.validate_python([{**DATA, "tags": bad}])
+
+
 def test_the_limits_are_in_the_json_schema():
     """Forms and agent tools read the schema: they can refuse too-long values before sending them."""
     schema = DataSource.model_json_schema()
     assert schema["properties"]["title"]["maxLength"] == 200
     assert schema["properties"]["version"]["maxLength"] == 32
+    assert schema["properties"]["tags"]["maxItems"] == 10
+    assert schema["properties"]["tags"]["items"]["maxLength"] == 40

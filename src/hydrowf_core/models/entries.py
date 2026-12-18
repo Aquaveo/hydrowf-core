@@ -82,6 +82,19 @@ def entry_id_of(ogc: str) -> str:
 
 
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it
+
+# A word to find an entry by: lowercase words joined by hyphens (nextgen, snow-17). Set per version, like the title.
+# A tag carried by an entry in the reserved namespace reads as official; clients work that out, nothing here does.
+Tag = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=40)]
+MAX_TAGS = 10
+
+
+def distinct(tags: list[str]) -> list[str]:
+    if len(set(tags)) != len(tags):
+        raise ValueError("a tag is listed twice")
+    return tags
+
+
 # a config pipeline input's value, <namespace>/<name>@<version>: the config a run uses (design configs.md 5).
 # [0-9], not \d: Python's \d takes any Unicode digit, a client's (ECMA-262) only ASCII. Parts of at most 10 digits:
 # a config versioned past that can't be named here (SemVer allows longer).
@@ -105,6 +118,7 @@ class EntryBase(Strict):
     description: Annotated[str, Field(max_length=10_000)] = ""
     owner: str = ""                       # set by the backend from the Keycloak user, never by the form
     visibility: Visibility = Visibility.OWNER
+    tags: Annotated[list[Tag], Field(max_length=MAX_TAGS), AfterValidator(distinct)] = []
 
 
 class EntryRef(Strict):
