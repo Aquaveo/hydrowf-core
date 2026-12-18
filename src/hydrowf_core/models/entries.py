@@ -1066,13 +1066,15 @@ GRAPH_KEY = "x-hydrowf-graph"
 # \Z, not $: jsonschema matches with Python's re, where $ also takes a trailing newline (GRAPH_HINT is never published)
 _POINTER = {"type": "string", "pattern": r"^(/[A-Za-z0-9_.-]{1,64}){1,8}\Z"}    # plain keys: no ~ escapes
 _FIELD = {"type": "string", "pattern": r"^[A-Za-z0-9_.-]{1,64}\Z"}
-GRAPH_HINT = {"type": "object", "required": ["nodes", "edges"], "additionalProperties": False, "properties": {
-    "nodes": _POINTER, "edges": _POINTER, "groups": _POINTER,
+GRAPH_HINT = {"type": "object", "required": ["nodes"], "additionalProperties": False, "properties": {
+    "nodes": _POINTER, "edges": _POINTER, "groups": _POINTER, "root": _POINTER, "node_name": _POINTER,
+    "node_inputs": _POINTER, "catalog": {"type": "string", "maxLength": 103},
     "from": _FIELD, "to": _FIELD, "from_port": _FIELD, "to_port": _FIELD, "group_label": _FIELD,
     "separator": {"type": "string", "minLength": 1, "maxLength": 4},
     "sources": {"type": "array", "maxItems": 16, "uniqueItems": True, "items": _FIELD},
     "ordered": {"type": "boolean"},
     "defaults": {"type": "string", "maxLength": 103}}}
+_LIST_OR_MAP = ("edges", "from", "to", "from_port", "to_port", "separator", "ordered", "defaults")   # not in the inputs shape
 _GRAPH_VALIDATOR = jsonschema.Draft202012Validator(GRAPH_HINT)
 
 
@@ -1090,6 +1092,14 @@ def graph_problem(json_schema: dict) -> str | None:
     if error := next(iter(_GRAPH_VALIDATOR.iter_errors(hint)), None):
         where = "/".join(str(part) for part in error.absolute_path)
         return short(f"{GRAPH_KEY}{' ' + where if where else ''}: {error.message}")
+    inputs_shape = any(k in hint for k in ("node_name", "node_inputs", "catalog"))    # revision 2, §2.1
+    if inputs_shape:
+        if missing := next((k for k in ("node_name", "catalog") if k not in hint), None):
+            return f"{GRAPH_KEY}: the inputs shape (each node lists its inputs) names its {missing}"
+        if extra := next((k for k in _LIST_OR_MAP if k in hint), None):
+            return f"{GRAPH_KEY}: the inputs shape (each node lists its inputs) has no {extra}"
+    elif "edges" not in hint:
+        return f"{GRAPH_KEY}: edges is required, or node_name and catalog for the inputs shape"
     defs = json_schema.get("$defs", {})
 
     def deref(node):
@@ -1100,12 +1110,33 @@ def graph_problem(json_schema: dict) -> str | None:
     def at(root, pointer):
         node = deref(root)
         for part in pointer.split("/")[1:]:
-            node = deref(node.get("properties", {}).get(part))
+            step = node.get("properties", {}).get(part)
+            if step is None and part.isdigit() and node.get("type") == "array":
+                step = node.get("items")                   # a numbered segment: an item of the array
+            node = deref(step)
             if not node:
                 return None
         return node
 
+    def inputs_in(root, where):
+        nodes = at(root, hint["nodes"])
+        if nodes is None or nodes.get("type") != "array":
+            return f"{GRAPH_KEY} nodes: {hint['nodes']} is not an array property{where}"
+        item = deref(nodes.get("items"))
+        if item.get("type") != "object":
+            return f"{GRAPH_KEY} nodes: {hint['nodes']} holds objects (type: object){where}"
+        name = at(item, hint["node_name"])
+        if name is None or name.get("type") != "string":
+            return f"{GRAPH_KEY} node_name: {hint['node_name']} is not a string property of each node{where}"
+        if "node_inputs" in hint:
+            inputs = at(item, hint["node_inputs"])
+            if inputs is None or inputs.get("type") != "object":
+                return f"{GRAPH_KEY} node_inputs: {hint['node_inputs']} is not an object property of each node{where}"
+        return None
+
     def graph_in(root, where):
+        if inputs_shape:
+            return inputs_in(root, where)
         nodes, edges = at(root, hint["nodes"]), at(root, hint["edges"])
         if nodes is None or nodes.get("type") != "array":
             return f"{GRAPH_KEY} nodes: {hint['nodes']} is not an array property{where}"
@@ -1130,24 +1161,37 @@ def graph_problem(json_schema: dict) -> str | None:
             return f"{GRAPH_KEY}: {missing} is not a property of the items of {hint['edges']}{where}"
         return None
 
-    if problem := graph_in(json_schema, ""):
+    root = json_schema
+    if "root" in hint:
+        root = at(json_schema, hint["root"])
+        if root is None or root.get("type") != "object":
+            return f"{GRAPH_KEY} root: {hint['root']} is not an object property"
+    if problem := graph_in(root, ""):
         return problem
     if "groups" in hint:
-        groups = at(json_schema, hint["groups"])
-        if groups is None or groups.get("type") != "array" or deref(groups.get("items")).get("type") != "object":
-            return f"{GRAPH_KEY} groups: {hint['groups']} is not an array of objects"
-        item = deref(groups["items"])
-        if "group_label" in hint and hint["group_label"] not in item.get("properties", {}):
-            return f"{GRAPH_KEY}: {hint['group_label']} is not a property of the items of {hint['groups']}"
+        groups = at(json_schema, hint["groups"]) or {}
+        if groups.get("type") == "object":                 # a map: its keys label the groups
+            item = deref(groups.get("additionalProperties"))
+            if item.get("type") != "object":
+                return f"{GRAPH_KEY} groups: {hint['groups']} is not a map of objects (additionalProperties)"
+            if "group_label" in hint:
+                return f"{GRAPH_KEY}: groups as a map are labelled by their keys, with no group_label"
+        elif groups.get("type") == "array" and deref(groups.get("items")).get("type") == "object":
+            item = deref(groups["items"])
+            if "group_label" in hint and hint["group_label"] not in item.get("properties", {}):
+                return f"{GRAPH_KEY}: {hint['group_label']} is not a property of the items of {hint['groups']}"
+        else:
+            return f"{GRAPH_KEY} groups: {hint['groups']} is not an array of objects, or a map of them"
         if problem := graph_in(item, f" in each of {hint['groups']}"):
             return problem
     elif "group_label" in hint:
         return f"{GRAPH_KEY}: group_label names a field of groups, which isn't given"
-    if "defaults" in hint:
-        try:
-            ENTRY_ID.validate_python(hint["defaults"])
-        except ValidationError:
-            return f"{GRAPH_KEY} defaults: {hint['defaults']!r} is not an entry id (<namespace>/<name>)"
+    for field in ("defaults", "catalog"):
+        if field in hint:
+            try:
+                ENTRY_ID.validate_python(hint[field])
+            except ValidationError:
+                return f"{GRAPH_KEY} {field}: {hint[field]!r} is not an entry id (<namespace>/<name>)"
     return None
 
 
