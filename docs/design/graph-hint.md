@@ -79,7 +79,7 @@ the model list can change (a new run image) without a new version of the schema 
 |---|---|---|
 | `root` | no (`""`) | Pointer to the object the graph is in; `nodes` is relative to it. Groups are such objects too |
 | `nodes` | yes | Pointer, relative to the root or a group, to an array of node **objects**, in order |
-| `node_name` | inputs shape | Pointer, relative to a node object, to its name: the key it has in the catalog |
+| `node_name` | inputs shape | Pointer, relative to a node object, to its name (a string, or an enum of strings): the key it has in the catalog |
 | `node_inputs` | no | Pointer, relative to a node object, to a map from an input to the name it reads (and from an output to the name it gives under) |
 | `catalog` | inputs shape | A config id whose newest version is the catalog (below) |
 | `groups` | no | As in §2; here it may also point to an **object**, whose keys label the groups (no `group_label`) |
@@ -145,11 +145,12 @@ reason:
 - List shape needs `from` and `to`; map shape needs `separator` and has no `from`, `to` or ports.
 - `defaults` is an entry id (`<namespace>/<name>`); whether it exists is not checked (a missing one only hides
   defaults, §3).
-- Inputs shape (`node_inputs` or `catalog` given): `node_name` and `catalog` are required; `edges`, `from`, `to`,
+- Inputs shape (`node_name`, `node_inputs` or `catalog` given): `node_name` and `catalog` are required; `edges`, `from`, `to`,
   the ports, `separator`, `ordered` and `defaults` are refused. `root` resolves to an object; `nodes` (from the root,
   and from a group item) to an array of objects; `node_name` to a string and `node_inputs` to an object, within the
-  node items. A pointer segment that is a number steps into an array's `items`. `groups` may resolve to an object
-  whose `additionalProperties` hold the nodes. `catalog` is an entry id, not checked to exist.
+  node items. `groups` may resolve to an object whose `additionalProperties` hold the nodes. `catalog` is an entry
+  id, not checked to exist. `root` and map groups are refused in the list and map shapes, which don't read them.
+- In any shape, a pointer segment that is a number steps into an array's `items` (clients already index arrays).
 - Since `$ref` is followed alone and `if`/`then` isn't read, a schema names the properties its hint reaches plainly
   (a realization whose modules sit in a `then` declares them in a `$defs` entry too, changing nothing it accepts).
 

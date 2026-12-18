@@ -1100,6 +1100,8 @@ def graph_problem(json_schema: dict) -> str | None:
             return f"{GRAPH_KEY}: the inputs shape (each node lists its inputs) has no {extra}"
     elif "edges" not in hint:
         return f"{GRAPH_KEY}: edges is required, or node_name and catalog for the inputs shape"
+    elif "root" in hint:
+        return f"{GRAPH_KEY}: root is for the inputs shape (node_name and catalog); list and map edges have none"
     defs = json_schema.get("$defs", {})
 
     def deref(node):
@@ -1118,6 +1120,10 @@ def graph_problem(json_schema: dict) -> str | None:
                 return None
         return node
 
+    def names_of(node):                                   # a string, or an enum of strings
+        return node.get("type") == "string" or (isinstance(node.get("enum"), list)
+                                                and all(isinstance(n, str) for n in node["enum"]))
+
     def inputs_in(root, where):
         nodes = at(root, hint["nodes"])
         if nodes is None or nodes.get("type") != "array":
@@ -1126,7 +1132,7 @@ def graph_problem(json_schema: dict) -> str | None:
         if item.get("type") != "object":
             return f"{GRAPH_KEY} nodes: {hint['nodes']} holds objects (type: object){where}"
         name = at(item, hint["node_name"])
-        if name is None or name.get("type") != "string":
+        if name is None or not names_of(name):
             return f"{GRAPH_KEY} node_name: {hint['node_name']} is not a string property of each node{where}"
         if "node_inputs" in hint:
             inputs = at(item, hint["node_inputs"])
@@ -1140,9 +1146,7 @@ def graph_problem(json_schema: dict) -> str | None:
         nodes, edges = at(root, hint["nodes"]), at(root, hint["edges"])
         if nodes is None or nodes.get("type") != "array":
             return f"{GRAPH_KEY} nodes: {hint['nodes']} is not an array property{where}"
-        names = deref(nodes.get("items"))
-        if not (names.get("type") == "string"
-                or isinstance(names.get("enum"), list) and all(isinstance(n, str) for n in names["enum"])):
+        if not names_of(deref(nodes.get("items"))):
             return f"{GRAPH_KEY} nodes: {hint['nodes']} holds names (strings){where}"
         if edges is None or edges.get("type") not in ("array", "object"):
             return f"{GRAPH_KEY} edges: {hint['edges']} is not an array or object property{where}"
@@ -1170,7 +1174,7 @@ def graph_problem(json_schema: dict) -> str | None:
         return problem
     if "groups" in hint:
         groups = at(json_schema, hint["groups"]) or {}
-        if groups.get("type") == "object":                 # a map: its keys label the groups
+        if inputs_shape and groups.get("type") == "object":       # a map: its keys label the groups
             item = deref(groups.get("additionalProperties"))
             if item.get("type") != "object":
                 return f"{GRAPH_KEY} groups: {hint['groups']} is not a map of objects (additionalProperties)"
@@ -1181,7 +1185,8 @@ def graph_problem(json_schema: dict) -> str | None:
             if "group_label" in hint and hint["group_label"] not in item.get("properties", {}):
                 return f"{GRAPH_KEY}: {hint['group_label']} is not a property of the items of {hint['groups']}"
         else:
-            return f"{GRAPH_KEY} groups: {hint['groups']} is not an array of objects, or a map of them"
+            return (f"{GRAPH_KEY} groups: {hint['groups']} is not an array of objects"
+                    + (", or a map of them" if inputs_shape else ""))
         if problem := graph_in(item, f" in each of {hint['groups']}"):
             return problem
     elif "group_label" in hint:
