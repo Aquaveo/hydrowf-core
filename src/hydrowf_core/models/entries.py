@@ -84,7 +84,7 @@ def entry_id_of(ogc: str) -> str:
 SemVer = Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$", max_length=32)]   # bounded: services sort by it
 
 # A word to find an entry by: lowercase words joined by hyphens (nextgen, snow-17). Set per version, like the title.
-# A tag carried by an entry in the reserved namespace reads as official; clients work that out, nothing here does.
+# A tag carried by an entry in the platform's namespace (hydrowf/) reads as official; clients work that out.
 Tag = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=40)]
 MAX_TAGS = 10
 

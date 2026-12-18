@@ -20,9 +20,10 @@ To retag an entry, publish a new version. This is why the registry needs no new 
 
 ## Official tags and user tags
 
-There is no list of official tags here, or anywhere else. A tag is **official** when an entry in the reserved
-namespace (`hydrowf/`, see [namespaces.md](namespaces.md)) carries it. Only the platform publishes in that namespace,
-so the people who publish the public catalogue decide which tags are official. Every other tag is a user tag.
+There is no list of official tags here, or anywhere else. A tag is **official** when an entry in the platform's
+namespace (`hydrowf/`, see [namespaces.md](namespaces.md)) carries it. Only the Keycloak group `tool-authors` can
+publish in that namespace, so the people who publish the public catalogue decide which tags are official. Every
+other tag is a user tag.
 
 Anyone can put an official tag on their own entry. A search for `calibration` then finds users' work alongside the
 platform's.
