@@ -92,10 +92,6 @@ MAX_TEXT = 1024                         # before any registry pattern runs on it
 # hydrowf/inputs at most this long, or left out: Argo allows 256 KiB for all of a workflow's annotations
 MAX_INPUTS_RECORD = 64 * 1024
 MAX_CONFIG_FILES = 1024 * 1024          # a run's config files, all steps: etcd stores the workflow (~1.5 MiB)
-# a step's template as its pod gets it: Argo hands it over in one env var (Linux: 128 KiB a string); past that it
-# needs a ConfigMap its service account may not create (checked on kind: a 200 KB config never started).
-# shortcut: only steps with configs are sized; drop the limit once the platform lets Argo create ConfigMaps
-MAX_STEP_TEMPLATE = 120 * 1024
 Entrypoint = Callable[[str], "list[str] | None"]
 
 
@@ -187,14 +183,6 @@ def config_file(value: dict) -> str:
     if "{{" in text:                       # never: the rule above leaves none; Argo must never see one
         raise UnsupportedForArgo("a config's file would hold {{, which Argo evaluates")
     return text
-
-
-def env_size(template: dict) -> int:
-    """The bytes of `template` as Argo puts it in its pod's env: Go's JSON, which writes <, > and & as 6-byte
-    < and U+2028, U+2029 as 6 bytes (3 in UTF-8). Checked on kind: a 60 KB config of < didn't start."""
-    text = json.dumps(template, separators=(",", ":"), ensure_ascii=False)
-    return (len(text.encode()) + 5 * sum(text.count(c) for c in "<>&")
-            + 3 * (text.count("\u2028") + text.count("\u2029")))
 
 
 def config_hash(config: Config) -> str:
@@ -1136,9 +1124,6 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
         if deps:
             task["dependencies"] = deps
         step_written = sum(len(src["raw"]["data"].encode()) for src in artifacts.values() if "raw" in src)
-        if step_written and (size := env_size(template)) > MAX_STEP_TEMPLATE:     # its files and config included
-            raise UnsupportedForArgo(f"step {step_name}: with its config files, the step comes to {size} bytes as "
-                                     f"Argo hands it to the pod: at most {MAX_STEP_TEMPLATE}")
         written += step_written
         if written > MAX_CONFIG_FILES:              # each step carries its own copy
             raise UnsupportedForArgo(f"the run's config files come to {written} bytes: at most {MAX_CONFIG_FILES}")
