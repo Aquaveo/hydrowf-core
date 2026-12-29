@@ -710,7 +710,7 @@ class Tool(EntryBase):
     file/directory outputs from their paths."""
     kind: Literal["tool"] = "tool"
     # pinned: a tag or digest; a registry may have a port (localhost:5001/name), which is no tag
-    image: Annotated[str, Field(pattern=r"^(?:[\w.\-]+:\d+/)?[^:@\s]+(:[\w.\-]+|@sha256:[0-9a-f]{64})$")]
+    image: Annotated[str, Field(pattern=r"^(?:[A-Za-z0-9.\-]+:[0-9]{1,5}/)?[^:@\s]+(:[\w.\-]+|@sha256:[0-9a-f]{64})$")]
     command: list[str] | None = None      # fixed words; None: the image's ENTRYPOINT
     args: list[Union[str, ArgGroup]] = []  # "{name}" is an input's value, {workdir}, {cpu} or {run}
     inputs: list[Parameter] = []
