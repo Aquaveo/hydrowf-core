@@ -1,12 +1,13 @@
 import copy
+import json
 from pathlib import Path
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
-from hydrowf_core.models import ENTRIES, Parameter, Pipeline
-from hydrowf_core.models.entries import Value
+from hydrowf_core.models import ENTRIES, Parameter, Pipeline, run_hash
+from hydrowf_core.models.entries import Value, canonical
 from hydrowf_core.adapters.argo import step_keys
 from hydrowf_core.registry import check
 
@@ -110,6 +111,40 @@ def test_cycles_are_rejected(change):
     change(p)
     with pytest.raises(ValidationError, match="cycle"):
         Pipeline.model_validate(p)
+
+
+# ---- run_hash: what a run does, whatever the pipeline is called (draft runs)
+
+def hashed(change=lambda p: None):
+    raw, p = registry()
+    change(p)
+    return run_hash(Pipeline.model_validate(p))
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: p.update(id="alice/other", version="9.9.9", title="t", description="d", tags=["x"], owner="alice",
+                       visibility="public"),
+    lambda p: p.update(labels={HF: "CONUS hydrofabric"}),
+], ids=["about-fields", "labels"])
+def test_the_run_hash_ignores_what_no_run_reads(change):
+    assert hashed(change) == hashed()
+
+
+def test_canonical_json_leaves_defaults_out_so_a_new_defaulted_field_keeps_old_hashes():
+    raw, p = registry()
+    written = json.loads(canonical(Pipeline.model_validate(p)))
+    assert "for_each" not in written["steps"][0] and "formats" not in written["steps"][0]
+    assert "visibility" not in written and "kind" not in written
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: step(p, "preprocess")["inputs"].update(source={"value": "aorc"}),
+    lambda p: step(p, "preprocess")["tool"].update(version="4.9.6"),
+    lambda p: p["inputs"].append({"name": "extra", "type": "string", "optional": True}),
+    lambda p: p["outputs"].update(region={"step": "subset", "output": "region"}),
+], ids=["a-step-source", "a-tool-version", "an-input", "an-output"])
+def test_the_run_hash_changes_with_what_a_run_does(change):
+    assert hashed(change) != hashed()
 
 
 # ---- checks that need the other entries (hydrowf_core.registry.check)

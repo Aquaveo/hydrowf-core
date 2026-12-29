@@ -15,6 +15,7 @@ from hera.workflows import models as m
 import pytest
 
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
+from hydrowf_core.models import Pipeline, run_hash
 
 FIXTURES = Path(__file__).parent / "fixtures" / "argo"
 SUCCEEDED = json.loads((FIXTURES / "status-ngiab-simulation-succeeded.json").read_text())
@@ -347,6 +348,26 @@ def test_status_carries_the_input_values_the_run_used(annotation, inputs):
     if annotation is not None:
         wf["metadata"]["annotations"]["hydrowf/inputs"] = annotation
     assert runtime(wf).status(NAME).inputs == inputs
+
+
+DRAFT = Pipeline.model_validate(next(x for x in yaml.safe_load((FIXTURES.parent / "entries.yaml").read_text())
+                                     if x["kind"] == "pipeline"))
+HASH = run_hash(DRAFT)
+
+
+@pytest.mark.parametrize("annotations, draft_hash, draft", [
+    ({"hydrowf/draft": HASH, "hydrowf/draft-body": DRAFT.model_dump_json()}, HASH, DRAFT),
+    ({}, "", None),
+    ({"hydrowf/draft": "abc", "hydrowf/draft-body": DRAFT.model_dump_json()}, "", None),
+    ({"hydrowf/draft": HASH, "hydrowf/draft-body": '{"id": "a/b"}'}, HASH, None),
+    ({"hydrowf/draft": HASH}, HASH, None),
+], ids=["recorded", "published-run", "not-a-hash", "body-no-longer-valid", "no-body"])
+def test_status_carries_what_a_draft_run_ran(annotations, draft_hash, draft):
+    wf = copy.deepcopy(SUCCEEDED)
+    wf["metadata"]["annotations"].update(annotations)
+    found = runtime(wf).status(NAME)
+    assert (found.draft_hash, found.draft) == (draft_hash, draft)
+    assert runtime(listed=[wf]).list()[0].draft == draft
 
 
 def test_listed_and_not_yet_started_runs_carry_their_formats_too():

@@ -18,6 +18,7 @@ data source's bytes are; tools by the tool-authors group).
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import math
@@ -1507,6 +1508,19 @@ class Pipeline(EntryBase):
             return list(graph.static_order())
         except CycleError as err:
             raise ValueError(f"steps form a cycle: {' -> '.join(err.args[1])}") from None
+
+
+def canonical(pipeline: Pipeline, fields: set[str] | None = None) -> str:
+    """`pipeline` (its `fields`, else all) as canonical JSON: sorted keys, no spaces, defaults left out (so a field
+    added later with a default changes nothing already written)."""
+    return json.dumps(pipeline.model_dump(mode="json", include=fields, exclude_defaults=True),
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def run_hash(pipeline: Pipeline) -> str:
+    """The sha256 of what a run of `pipeline` does: its inputs, outputs and steps (tools pinned by version). Equal
+    hashes run the same, whatever the id, version, title, owner, tags or labels (display only)."""
+    return hashlib.sha256(canonical(pipeline, {"inputs", "outputs", "steps"}).encode()).hexdigest()
 
 
 Entry = Annotated[Union[Tool, DataType, DataSource, ConfigSchema, Config, Pipeline], Field(discriminator="kind")]

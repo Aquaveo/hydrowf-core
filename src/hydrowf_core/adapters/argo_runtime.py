@@ -26,7 +26,7 @@ from hera.workflows import WorkflowsService
 from hera.workflows import models as m
 
 from hydrowf_core.adapters.argo import check_labels
-from hydrowf_core.models.entries import (ENTRY_ID, MEMO_KEY, ParamValue, k8s_name, name_of, namespace_of,
+from hydrowf_core.models.entries import (ENTRY_ID, MEMO_KEY, ParamValue, Pipeline, k8s_name, name_of, namespace_of,
                                          plain_key_parts)
 
 FINISHED = ("Succeeded", "Failed", "Error")
@@ -73,6 +73,10 @@ class RunStatus:
     # pipeline input -> the value the run used (render()'s hydrowf/inputs); None when not recorded (a run
     # rendered before it, or values too long to record)
     inputs: dict[str, ParamValue | None] | None = None
+    # a draft run (render(draft=True)): its run hash (hydrowf/draft), "" for a published pipeline's run; and the
+    # pipeline it ran (hydrowf/draft-body), None when it isn't one or its body no longer validates
+    draft_hash: str = ""
+    draft: Pipeline | None = None
     uid: str = ""                         # the Workflow object's uid (its step pods' controlling owner)
     # step -> (the name of the pod Argo made for it, that node's phase): what a pod claiming to be a step
     # must match (Argo's pod naming v2: <workflow>-<template>-<node id's hash>)
@@ -385,6 +389,18 @@ def inputs_of(annotations: dict[str, str]) -> dict[str, ParamValue | None] | Non
     return found
 
 
+def draft_of(annotations: dict[str, str]) -> tuple[str, Pipeline | None]:
+    """hydrowf/draft and hydrowf/draft-body as (run hash, pipeline); ("", None) for a run of a published pipeline,
+    and the hash with None when the body is missing or no longer validates."""
+    hashed = annotations.get("hydrowf/draft", "")
+    if not MEMO_KEY.fullmatch(hashed):              # a sha256, as a memo key is
+        return "", None
+    try:
+        return hashed, Pipeline.model_validate_json(annotations.get("hydrowf/draft-body", ""))
+    except ValueError:
+        return hashed, None
+
+
 def keep_of(annotations: dict[str, str]) -> list[str] | None:
     """The hydrowf/keep annotation as ["<step>/<output>", ...]; None when it is missing (a run rendered
     before keep) or isn't that shape."""
@@ -462,6 +478,7 @@ def run_status(wf: m.Workflow) -> RunStatus:
                   configs=json_map(meta.annotations or {}, "hydrowf/configs"),
                   branches=branches_of(meta.annotations or {}),
                   inputs=inputs_of(meta.annotations or {}), uid=meta.uid or "")
+    common["draft_hash"], common["draft"] = draft_of(meta.annotations or {})
     suspended = bool(wf.spec.suspend) and (status is None or status.phase not in FINISHED)
     if status is None:                                   # the controller hasn't picked it up yet
         return RunStatus(meta.name, "Pending", **common, suspended=suspended,
