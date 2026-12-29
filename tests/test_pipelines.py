@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,8 +8,8 @@ import yaml
 from pydantic import ValidationError
 
 from hydrowf_core.models import ENTRIES, Parameter, Pipeline, run_hash
-from hydrowf_core.models.entries import Value, canonical
-from hydrowf_core.adapters.argo import step_keys
+from hydrowf_core.models.entries import Value
+from hydrowf_core.adapters.argo import draft_body, step_keys
 from hydrowf_core.registry import check
 
 RAW = yaml.safe_load((Path(__file__).parent / "fixtures" / "entries.yaml").read_text())
@@ -130,11 +131,29 @@ def test_the_run_hash_ignores_what_no_run_reads(change):
     assert hashed(change) == hashed()
 
 
-def test_canonical_json_leaves_defaults_out_so_a_new_defaulted_field_keeps_old_hashes():
+def test_the_run_hash_is_of_canonical_json_without_defaults():
+    raw, p = registry()                                   # the fixture writes no default
+    runs = json.dumps({"inputs": p["inputs"], "outputs": p["outputs"], "steps": p["steps"]},
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert run_hash(Pipeline.model_validate(p)) == hashlib.sha256(runs.encode()).hexdigest()
+
+
+def test_a_draft_body_keeps_kind_and_leaves_defaults_out():
     raw, p = registry()
-    written = json.loads(canonical(Pipeline.model_validate(p)))
+    written = json.loads(draft_body(Pipeline.model_validate(p)))
     assert "for_each" not in written["steps"][0] and "formats" not in written["steps"][0]
-    assert "visibility" not in written and "kind" not in written
+    assert "visibility" not in written and written["kind"] == "pipeline"      # kind kept: an Entry needs it
+
+
+@pytest.mark.parametrize("value", [True, False, 0, 1, 1.0, 0.0, 2.5, "", "nwm", [1, 2], [True], ["a", "b"]])
+def test_a_draft_body_reads_back_as_the_same_pipeline(value):
+    raw, p = registry()
+    step(p, "preprocess")["inputs"]["source"] = {"value": value}
+    step(p, "subset")["formats"] = {"region": "hydrowf/hydrofabric-gpkg"}
+    pipeline = Pipeline.model_validate(p)
+    for read in (Pipeline.model_validate_json(draft_body(pipeline)),
+                 ENTRIES.validate_json(f"[{draft_body(pipeline)}]")[0]):
+        assert read.model_dump_json() == pipeline.model_dump_json()           # JSON: 1 and 1.0 differ, == doesn't
 
 
 @pytest.mark.parametrize("change", [

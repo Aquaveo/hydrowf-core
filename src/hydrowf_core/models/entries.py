@@ -1510,17 +1510,13 @@ class Pipeline(EntryBase):
             raise ValueError(f"steps form a cycle: {' -> '.join(err.args[1])}") from None
 
 
-def canonical(pipeline: Pipeline, fields: set[str] | None = None) -> str:
-    """`pipeline` (its `fields`, else all) as canonical JSON: sorted keys, no spaces, defaults left out (so a field
-    added later with a default changes nothing already written)."""
-    return json.dumps(pipeline.model_dump(mode="json", include=fields, exclude_defaults=True),
-                      sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
 def run_hash(pipeline: Pipeline) -> str:
-    """The sha256 of what a run of `pipeline` does: its inputs, outputs and steps (tools pinned by version). Equal
-    hashes run the same, whatever the id, version, title, owner, tags or labels (display only)."""
-    return hashlib.sha256(canonical(pipeline, {"inputs", "outputs", "steps"}).encode()).hexdigest()
+    """The sha256 of what a run of `pipeline` does: its inputs, outputs and steps (tools pinned by version) as
+    canonical JSON. Equal hashes run the same, whatever the id, version, title, owner, tags or labels (display only).
+    Defaults are left out, so a field added later with a default keeps every hash."""
+    runs = pipeline.model_dump(mode="json", include={"inputs", "outputs", "steps"}, exclude_defaults=True)
+    return hashlib.sha256(json.dumps(runs, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False).encode()).hexdigest()
 
 
 Entry = Annotated[Union[Tool, DataType, DataSource, ConfigSchema, Config, Pipeline], Field(discriminator="kind")]

@@ -314,6 +314,12 @@ def test_a_draft_body_over_the_cap_is_refused(monkeypatch):
     simulation()                                                  # a published pipeline's run has no body
 
 
+def test_a_record_over_what_argo_keeps_is_refused_before_submitting(monkeypatch):
+    monkeypatch.setattr(argo, "MAX_ANNOTATIONS", 1024)
+    with pytest.raises(UnsupportedForArgo, match="the run's record is [0-9]+ KiB: Argo keeps at most 1 KiB"):
+        render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, draft=True)
+
+
 # ---- how outputs are stored: their data source's archive (none: files; tgz: one .tgz)
 
 

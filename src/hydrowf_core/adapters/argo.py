@@ -77,7 +77,7 @@ from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIGS_USED, MEMO_KEY,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
                                          ExternalStorage, Holds, JobName, Link, ParamValue, Parameter, Pipeline,
                                          PipelineInput, StacStorage, Step, TEMPLATE_SYNTAX, Tool,
-                                         Value, accepted_schemas, canonical, chosen_format, datatype_holds,
+                                         Value, accepted_schemas, chosen_format, datatype_holds,
                                          datatype_patterns,
                                          datatype_schemas,
                                          fill, format_name,
@@ -93,6 +93,7 @@ MAX_TEXT = 1024                         # before any registry pattern runs on it
 # hydrowf/inputs at most this long, or left out: Argo allows 256 KiB for all of a workflow's annotations
 MAX_INPUTS_RECORD = 64 * 1024
 MAX_DRAFT_BODY = 64 * 1024              # hydrowf/draft-body, the same share of those 256 KiB: larger is refused
+MAX_ANNOTATIONS = 256 * 1024            # Kubernetes' limit for all of an object's annotations, keys included
 MAX_CONFIG_FILES = 1024 * 1024          # a run's config files, all steps: etcd stores the workflow (~1.5 MiB)
 Entrypoint = Callable[[str], "list[str] | None"]
 
@@ -294,8 +295,15 @@ def check_labels(labels: Mapping[str, str]) -> dict[str, str]:
     return dict(labels)
 
 
+def draft_body(pipeline: Pipeline) -> str:
+    """`pipeline` as compact JSON, for hydrowf/draft-body: in its own key order (what was drawn, read back as it
+    was), `kind` included (an Entry needs it), defaults left out (room; a field added later reads back the same)."""
+    return json.dumps({"kind": pipeline.kind, **pipeline.model_dump(mode="json", exclude_defaults=True)},
+                      separators=(",", ":"), ensure_ascii=False)
+
+
 class BadInputs(ValueError):
-    """The run's input values don't fit the pipeline's inputs."""
+    """The run's input values don't fit the pipeline's inputs, or a draft run's pipeline is too large to run."""
 
 
 def s3_key(url: object) -> str:
@@ -1017,7 +1025,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     `draft` runs a pipeline that isn't published (the caller has checked it as registry.check would): no
     hydrowf/version label, so no lookup ever finds a published pipeline for it, but hydrowf/draft (the run hash's
     first 12 characters), and the annotations hydrowf/draft (run_hash) and hydrowf/draft-body (the pipeline as
-    given, canonical JSON): the run's only record of what it ran. A body over MAX_DRAFT_BODY is BadInputs.
+    given, draft_body): the run's only record of what it ran. A body over MAX_DRAFT_BODY is BadInputs.
 
     `reader` lets dataset parameters read our bucket in place (Reader); without it such a pipeline is refused.
 
@@ -1059,9 +1067,9 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     extra = check_labels(labels or {})
     if reserved := sorted(set(extra) & set(RESERVED_LABELS)):
         raise ValueError(f"{', '.join(reserved)}: render() sets these labels itself")
-    body = canonical(pipeline) if draft else ""         # as given: fan_out below rewrites `pipeline`
+    body = draft_body(pipeline) if draft else ""        # as given: fan_out below rewrites `pipeline`
     if len(body.encode()) > MAX_DRAFT_BODY:
-        raise BadInputs(f"the pipeline is {len(body.encode()) // 1024} KiB: a draft runs at most "
+        raise BadInputs(f"the pipeline is {-(-len(body.encode()) // 1024)} KiB: a draft runs at most "
                         f"{MAX_DRAFT_BODY // 1024} KiB; publish it to run it")
     hashed = run_hash(pipeline) if draft else ""
     entries = list(entries)
@@ -1153,7 +1161,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     dag = {"tasks": tasks, **({"failFast": False} if branches else {})}    # a failed branch stops only itself
     main = {"name": "main", "dag": dag} if tasks else {"name": "main", "suspend": {"duration": "0"}}
     used = json.dumps(given)
-    return {
+    workflow = {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Workflow",
         "metadata": {
@@ -1187,3 +1195,8 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
             "templates": [main] + templates,
         },
     }
+    record = sum(len(k.encode()) + len(v.encode()) for k, v in workflow["metadata"]["annotations"].items())
+    if record > MAX_ANNOTATIONS:        # say it here, not as the API server's opaque 422 at submit
+        raise UnsupportedForArgo(f"the run's record is {-(-record // 1024)} KiB: Argo keeps at most "
+                                 f"{MAX_ANNOTATIONS // 1024} KiB (fewer configs, or a smaller pipeline)")
+    return workflow
