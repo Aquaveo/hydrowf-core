@@ -77,12 +77,13 @@ from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIGS_USED, MEMO_KEY,
                                          Config, ConfigInput, DataInput, DataSource, DataType, Entry, EntryRef,
                                          ExternalStorage, Holds, JobName, Link, ParamValue, Parameter, Pipeline,
                                          PipelineInput, StacStorage, Step, TEMPLATE_SYNTAX, Tool,
-                                         Value, accepted_schemas, chosen_format, datatype_holds, datatype_patterns,
+                                         Value, accepted_schemas, chosen_format, datatype_holds,
+                                         datatype_patterns,
                                          datatype_schemas,
                                          fill, format_name,
                                          input_patterns,
                                          k8s_name, latest_datatypes, name_of, namespace_of, plain_key_parts,
-                                         param_value_problem, value_problem, MAX_ITEMS)
+                                         param_value_problem, run_hash, value_problem, MAX_ITEMS)
 from hydrowf_core.registry.validate import data_input_problem
 
 FILE_TYPES = ("file", "directory")
@@ -91,6 +92,8 @@ MAX_KEEP_DAYS = 3650                    # ttlStrategy's seconds are an int32 in 
 MAX_TEXT = 1024                         # before any registry pattern runs on it
 # hydrowf/inputs at most this long, or left out: Argo allows 256 KiB for all of a workflow's annotations
 MAX_INPUTS_RECORD = 64 * 1024
+MAX_DRAFT_BODY = 64 * 1024              # hydrowf/draft-body, the same share of those 256 KiB: larger is refused
+MAX_ANNOTATIONS = 256 * 1024            # Kubernetes' limit for all of an object's annotations, keys included
 MAX_CONFIG_FILES = 1024 * 1024          # a run's config files, all steps: etcd stores the workflow (~1.5 MiB)
 Entrypoint = Callable[[str], "list[str] | None"]
 
@@ -195,8 +198,9 @@ LABEL_VALUE = re.compile(r"(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?"
 LABEL_NAME = r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?"
 DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
 LABEL_KEY = re.compile(rf"(?:(?=[^/]{{1,253}}/){DNS_LABEL}(?:\.{DNS_LABEL})*/)?{LABEL_NAME}")   # [prefix/]name
-# render() sets these itself: a pipeline's id <ns>/<name> as two labels (a label value can't hold "/")
-RESERVED_LABELS = ("hydrowf/namespace", "hydrowf/pipeline", "hydrowf/version")
+# render() sets these itself: a pipeline's id <ns>/<name> as two labels (a label value can't hold "/"), and its
+# version, or for a draft run the start of its run hash
+RESERVED_LABELS = ("hydrowf/namespace", "hydrowf/pipeline", "hydrowf/version", "hydrowf/draft")
 
 
 READS_DIR = "/var/run/hydrowf"                 # in a step that reads in place: token/ and aws/ live here
@@ -291,8 +295,15 @@ def check_labels(labels: Mapping[str, str]) -> dict[str, str]:
     return dict(labels)
 
 
+def draft_body(pipeline: Pipeline) -> str:
+    """`pipeline` as compact JSON, for hydrowf/draft-body: in its own key order (what was drawn, read back as it
+    was), `kind` included (an Entry needs it), defaults left out (room; a field added later reads back the same)."""
+    return json.dumps({"kind": pipeline.kind, **pipeline.model_dump(mode="json", exclude_defaults=True)},
+                      separators=(",", ":"), ensure_ascii=False)
+
+
 class BadInputs(ValueError):
-    """The run's input values don't fit the pipeline's inputs."""
+    """The run's input values don't fit the pipeline's inputs, or a draft run's pipeline is too large to run."""
 
 
 def s3_key(url: object) -> str:
@@ -999,8 +1010,8 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
            entrypoint: Entrypoint | None = None, name: str | None = None,
            labels: Mapping[str, str] | None = None, keep_days: int | None = None,
            reader: Reader | None = None, owner: str | None = None, keep: Iterable[str] = (),
-           memo_keys: Mapping[str, str] | None = None, hits: Mapping[str, Mapping[str, EntryRef]] | None = None
-           ) -> dict:
+           memo_keys: Mapping[str, str] | None = None, hits: Mapping[str, Mapping[str, EntryRef]] | None = None,
+           draft: bool = False) -> dict:
     """An Argo Workflow that runs `pipeline` once with `inputs`.
 
     `entries` must contain the steps' tools (registry.check has passed on them). `entrypoint(image)`
@@ -1009,7 +1020,12 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     API server cuts the prefix to 58 characters).
     Argo copies the name into a pod label, so keep it a DNS name of 63 characters or less.
     `labels` are the caller's own workflow labels (e.g. who submitted the run); they can't replace
-    hydrowf/namespace, hydrowf/pipeline (the pipeline id's two halves) or hydrowf/version.
+    hydrowf/namespace, hydrowf/pipeline (the pipeline id's two halves), hydrowf/version or hydrowf/draft.
+
+    `draft` runs a pipeline that isn't published (the caller has checked it as registry.check would): no
+    hydrowf/version label, so no lookup ever finds a published pipeline for it, but hydrowf/draft (the run hash's
+    first 12 characters), and the annotations hydrowf/draft (run_hash) and hydrowf/draft-body (the pipeline as
+    given, draft_body): the run's only record of what it ran. A body over MAX_DRAFT_BODY is BadInputs.
 
     `reader` lets dataset parameters read our bucket in place (Reader); without it such a pipeline is refused.
 
@@ -1051,6 +1067,11 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     extra = check_labels(labels or {})
     if reserved := sorted(set(extra) & set(RESERVED_LABELS)):
         raise ValueError(f"{', '.join(reserved)}: render() sets these labels itself")
+    body = draft_body(pipeline) if draft else ""        # as given: fan_out below rewrites `pipeline`
+    if len(body.encode()) > MAX_DRAFT_BODY:
+        raise BadInputs(f"the pipeline is {-(-len(body.encode()) // 1024)} KiB: a draft runs at most "
+                        f"{MAX_DRAFT_BODY // 1024} KiB; publish it to run it")
+    hashed = run_hash(pipeline) if draft else ""
     entries = list(entries)
     tools = {(x.id, x.version): x for x in entries if isinstance(x, Tool)}
     archives = output_archives(entries)
@@ -1140,13 +1161,14 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
     dag = {"tasks": tasks, **({"failFast": False} if branches else {})}    # a failed branch stops only itself
     main = {"name": "main", "dag": dag} if tasks else {"name": "main", "suspend": {"duration": "0"}}
     used = json.dumps(given)
-    return {
+    workflow = {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Workflow",
         "metadata": {
             **({"name": name} if name else {"generateName": f"{pipeline.id.replace('/', '-')}-"}),
             "labels": {**extra, "hydrowf/namespace": namespace_of(pipeline.id),
-                       "hydrowf/pipeline": name_of(pipeline.id), "hydrowf/version": pipeline.version},
+                       "hydrowf/pipeline": name_of(pipeline.id),
+                       **({"hydrowf/draft": hashed[:12]} if draft else {"hydrowf/version": pipeline.version})},
             "annotations": {
                 "hydrowf/outputs": json.dumps(outputs),       # pipeline output -> task/artifact
                 "hydrowf/formats": json.dumps(formats),       # pipeline output -> datatype id@version
@@ -1158,6 +1180,7 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
                 **({"hydrowf/configs": json.dumps(used_configs)} if used_configs else {}),   # step/param -> config
                 **({"hydrowf/branches": json.dumps(branches)} if branches else {}),   # step copy -> step, config
                 **({"hydrowf/inputs": used} if len(used) <= MAX_INPUTS_RECORD else {}),     # input -> its value
+                **({"hydrowf/draft": hashed, "hydrowf/draft-body": body} if draft else {}),   # what a draft ran
                 # "<step>/<output>" -> the data source reused for it; pipeline output -> the same
                 **({"hydrowf/cached": json.dumps(plan.cached),
                     "hydrowf/cached-outputs": json.dumps(plan.cached_outputs),
@@ -1172,3 +1195,8 @@ def render(pipeline: Pipeline, entries: Iterable[Entry], inputs: Mapping[str, Pa
             "templates": [main] + templates,
         },
     }
+    record = sum(len(k.encode()) + len(v.encode()) for k, v in workflow["metadata"]["annotations"].items())
+    if record > MAX_ANNOTATIONS:        # say it here, not as the API server's opaque 422 at submit
+        raise UnsupportedForArgo(f"the run's record is {-(-record // 1024)} KiB: Argo keeps at most "
+                                 f"{MAX_ANNOTATIONS // 1024} KiB (fewer configs, or a smaller pipeline)")
+    return workflow

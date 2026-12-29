@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from hydrowf_core.adapters.argo import BadInputs, render, step_keys
 from hydrowf_core.adapters.ogc import process_description
-from hydrowf_core.models import ENTRIES, Tool
+from hydrowf_core.models import ENTRIES, Pipeline, Tool, run_hash
 from hydrowf_core.registry.validate import check
 
 EVAL = {"id": "hydrowf/eval", "version": "1.0.0"}
@@ -96,6 +96,13 @@ def test_each_config_runs_its_own_branch_after_the_shared_steps():
     assert annotation(workflow, "hydrowf/inputs") == {"settings": BOTH, "label": None}    # as given: Run again
     assert annotation(workflow, "hydrowf/configs") == {"run-1/settings": BOTH[0], "run-2/settings": BOTH[1]}
     assert sorted(annotation(workflow, "hydrowf/outputs")) == ["saved_1", "saved_2"]
+
+
+def test_a_draft_runs_body_is_the_pipeline_as_given_not_its_branches():
+    workflow = rendered({"settings": BOTH}, draft=True)
+    body = Pipeline.model_validate_json(workflow["metadata"]["annotations"]["hydrowf/draft-body"])
+    assert body == entries()[-1] and [s.name for s in body.steps] == ["prep", "run", "save"]
+    assert workflow["metadata"]["annotations"]["hydrowf/draft"] == run_hash(entries()[-1])   # not a branch's
 
 
 def test_one_config_runs_one_branch_and_a_given_name_wins():

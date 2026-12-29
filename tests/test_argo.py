@@ -7,7 +7,7 @@ import yaml
 
 from hydrowf_core.adapters import argo
 from hydrowf_core.adapters.argo import BadInputs, UnsupportedForArgo, output_archives, render, resources, step_keys
-from hydrowf_core.models import ENTRIES, DataType, Parameter, Pipeline, Tool
+from hydrowf_core.models import ENTRIES, DataType, Parameter, Pipeline, Tool, run_hash
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ENTRY_LIST = ENTRIES.validate_python(yaml.safe_load((FIXTURES / "entries.yaml").read_text()))
@@ -279,6 +279,7 @@ def test_caller_labels_join_renders_own():
     ({"hydrowf/pipeline": "other"}, "render\\(\\) sets these labels itself"),
     ({"hydrowf/namespace": "other"}, "render\\(\\) sets these labels itself"),
     ({"hydrowf/version": "9.9.9"}, "render\\(\\) sets these labels itself"),
+    ({"hydrowf/draft": "abc"}, "render\\(\\) sets these labels itself"),
     ({"hydrowf/owner": "a,b"}, "not a valid Kubernetes label"),
     ({"hydrowf/owner": "x" * 64}, "not a valid Kubernetes label"),
     ({"bad key!": "x"}, "not a valid Kubernetes label"),
@@ -289,6 +290,34 @@ def test_caller_labels_join_renders_own():
 def test_caller_labels_are_checked(labels, message):
     with pytest.raises(ValueError, match=message):
         render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, labels=labels)
+
+
+# ---- a draft run: a pipeline that isn't published, its body the run's record
+
+def test_a_draft_run_carries_its_body_and_hash_and_no_version():
+    pipeline = PIPELINES["hydrowf/ngiab-simulation"]
+    workflow = render(pipeline, ENTRY_LIST, INPUTS, ENTRYPOINTS.get, draft=True)
+    meta = workflow["metadata"]
+    assert meta["labels"] == {"hydrowf/namespace": "hydrowf", "hydrowf/pipeline": "ngiab-simulation",
+                              "hydrowf/draft": run_hash(pipeline)[:12]}
+    assert meta["annotations"]["hydrowf/draft"] == run_hash(pipeline)
+    assert Pipeline.model_validate_json(meta["annotations"]["hydrowf/draft-body"]) == pipeline
+    published = simulation()
+    assert workflow["spec"] == published["spec"]                  # it runs the same as the published one
+    assert "hydrowf/draft" not in published["metadata"]["annotations"]
+
+
+def test_a_draft_body_over_the_cap_is_refused(monkeypatch):
+    monkeypatch.setattr(argo, "MAX_DRAFT_BODY", 100)
+    with pytest.raises(BadInputs, match="a draft runs at most 0 KiB; publish it to run it"):
+        render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, draft=True)
+    simulation()                                                  # a published pipeline's run has no body
+
+
+def test_a_record_over_what_argo_keeps_is_refused_before_submitting(monkeypatch):
+    monkeypatch.setattr(argo, "MAX_ANNOTATIONS", 1024)
+    with pytest.raises(UnsupportedForArgo, match="the run's record is [0-9]+ KiB: Argo keeps at most 1 KiB"):
+        render(PIPELINES["hydrowf/ngiab-simulation"], ENTRY_LIST, INPUTS, ENTRYPOINTS.get, draft=True)
 
 
 # ---- how outputs are stored: their data source's archive (none: files; tgz: one .tgz)
