@@ -13,6 +13,31 @@ TOOLS = {x.id: x for x in FIXTURE if isinstance(x, Tool)}
 
 TOOL = {"kind": "tool", "id": "hydrowf/t", "version": "0.1.0", "title": "t", "image": "busybox:1.36"}
 
+DIGEST = "@sha256:" + "a" * 64
+
+
+@pytest.mark.parametrize("image, ok", [
+    ("busybox:1.36", True),
+    ("ghcr.io/aquaveo/ngiab-run" + DIGEST, True),
+    ("localhost:5001/ngen-owp-only" + DIGEST, True),    # a local registry: its port is no tag
+    ("localhost:5001/ngen-owp-only:0.1.1", True),
+    ("localhost:5001/ngen-owp-only", False),            # not pinned
+    ("localhost:5001/a:5002/b", False),                 # a port only right after the registry
+    ("localhost:5001/", False),
+    ("busybox:1.36" + DIGEST, False),                   # a tag or a digest, not both
+    ("localhost:5001", True),                           # as Docker reads it: image localhost, tag 5001
+    ("a_b:5001/x:1", False),                            # a registry host is letters, digits, . and -
+    ("busybox", False),
+    ("a:b:c", False),
+    ("busy box:1", False),
+])
+def test_an_image_is_pinned_and_its_registry_may_have_a_port(image, ok):
+    if ok:
+        assert Tool.model_validate({**TOOL, "image": image}).image == image
+    else:
+        with pytest.raises(ValidationError, match="image"):
+            Tool.model_validate({**TOOL, "image": image})
+
 
 def param(name, type_="string", **extra):
     return {"name": name, "type": type_, **extra}
