@@ -114,7 +114,7 @@ class Visibility(str, Enum):
 
 class EntryBase(Strict):
     id: EntryId
-    version: SemVer                       # immutable: a change is a new version
+    version: SemVer                       # a change is a new version; only labels are edited in place (labels.md)
     title: Annotated[str, Field(max_length=200)]
     description: Annotated[str, Field(max_length=10_000)] = ""
     owner: str = ""                       # set by the backend from the Keycloak user, never by the form
