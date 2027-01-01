@@ -111,7 +111,8 @@ entry.
 - `value` is a JSON object, at most 256 KiB as JSON and 32 levels deep (checked by the model).
 - **The value is valid for its schema**: a check across entries (`registry.check`), as a data source's place is
   checked against its datatype, since it needs the schema entry.
-- Versions are immutable, as for tools and pipelines. Since 2026-12-15 the namespace's owners may withdraw a
+- Versions are immutable, as for tools and pipelines, except their labels (title, description, tags: since
+  2026-12-31, [labels.md](labels.md)). Since 2026-12-15 the namespace's owners may withdraw a
   config (as any entry), once nothing that isn't withdrawn references it: a pipeline before its configs, a config
   before its schema. Withdrawn, it leaves listings and new references; read by id and version it still answers,
   so past jobs and memo keys that name it still resolve (hydrowf-registry store.withdraw).

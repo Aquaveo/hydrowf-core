@@ -15,8 +15,9 @@ it sends the entry.
 
 ## Set per version
 
-Tags belong to a version, just like its title and description. A version never changes, and that includes its tags.
-To retag an entry, publish a new version. This is why the registry needs no new route.
+Tags belong to a version, just like its title and description. Since 2026-12-31, the namespace's owners may change
+all three in place, for every version of the entry at once, without publishing a new version
+([labels.md](labels.md)). Nothing a run reads changes.
 
 ## Official tags and user tags
 
