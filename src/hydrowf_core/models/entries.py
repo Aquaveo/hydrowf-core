@@ -272,7 +272,7 @@ def hosted_key(key: str | None) -> str | None:
 class StacStorage(Strict):
     """Files in our bucket (or a job's output files): how every copy of this datatype is stored."""
     driver: Literal["stac"]
-    format: Literal["cog", "zarr", "geoparquet", "parquet", "netcdf", "other"]
+    format: Literal["cog", "zarr", "geoparquet", "parquet", "netcdf", "pmtiles", "flatgeobuf", "gpkg", "csv", "other"]
     extensions: list[str] = []            # STAC extensions, e.g. raster, projection, datacube
     # How a job's outputs of this datatype are stored: as files ("none": each file its own object, so STAC,
     # maps and readers reach them), or packed into one .tgz ("tgz": working data nobody browses). Files
@@ -328,7 +328,7 @@ def public_host(url: str) -> str:
 class ExternalStorage(Strict):
     """Someone else's public data, read in place by the tool from the data source's `url`."""
     driver: Literal["external"]
-    format: Literal["zarr", "netcdf", "parquet", "cog", "api", "other"]
+    format: Literal["zarr", "netcdf", "parquet", "cog", "pmtiles", "flatgeobuf", "gpkg", "csv", "api", "other"]
     access: Literal["anonymous"] = "anonymous"              # v1: no stored credentials
 
 
