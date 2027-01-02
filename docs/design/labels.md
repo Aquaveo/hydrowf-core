@@ -31,8 +31,8 @@ Catalog has `COMMENT ON`. We do the same.
   - a config's value and schema;
   - a pipeline's steps;
   - data's `location`, `url` or `tables`, its `extent` and `produced_by`;
-  - every version's `visibility`, except for data in the lake, which has one visibility per entry, changed
-    like labels ([lake-tables.md](lake-tables.md) §5, decided 2027-01-01).
+  - every version's `visibility`, except for data in the lake, which has one visibility per entry, changed by
+    its owner through hydrowf-ogc, not by this edit ([lake-tables.md](lake-tables.md) §5, decided 2027-01-01).
 
 ## 3. Per entry
 
@@ -83,7 +83,8 @@ PATCH /entries/{ns}/{name}
 - **Why `was`:** a REST catalog commit for Iceberg can check the table but not a property's old value. Iceberg
   issue #18758 reports two concurrent property changes where one was silently lost. `was` is that missing check.
 - A version published while the edit commits isn't locked, and it keeps the labels it was published with.
-- The `db.py` rule becomes: rows are never updated, except to withdraw a version or to edit its labels.
+- The `db.py` rule becomes: rows are never updated, except to withdraw a version, to edit its labels, or,
+  for data in the lake, to set the entry's visibility ([lake-tables.md](lake-tables.md) §5).
 
 ## 6. What else changes
 

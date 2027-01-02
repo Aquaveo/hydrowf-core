@@ -120,7 +120,7 @@ The converter for `entries.yaml` prefixes every id, and every reference to one, 
 |---|---|
 | a user publishes under someone else's username | 403 |
 | a user publishes under `hydrowf/` without `tool-authors` | 403 |
-| a group member publishes under the group's namespace | allowed; any member may add versions |
+| a group member publishes under the group's namespace | allowed; any member may add versions (data in the lake: only the entry's owner, [lake-tables.md](lake-tables.md) §5) |
 | a username that isn't a valid namespace | no user namespace: 403 under it, saying why; groups still work |
 | a group named like an existing user namespace (or the reverse) | 403: the namespace is someone else's (as for any non-owner, who learns nothing more) |
 | a name that is both a user's username and one of their groups, neither used yet | the group's: one member can't take a group's namespace for themselves |
