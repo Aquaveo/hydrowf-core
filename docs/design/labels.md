@@ -31,7 +31,8 @@ Catalog has `COMMENT ON`. We do the same.
   - a config's value and schema;
   - a pipeline's steps;
   - data's `location`, `url` or `tables`, its `extent` and `produced_by`;
-  - every version's `visibility`.
+  - every version's `visibility`, except for data in the lake, which has one visibility per entry, changed
+    like labels ([lake-tables.md](lake-tables.md) §5, decided 2027-01-01).
 
 ## 3. Per entry
 
@@ -101,7 +102,7 @@ PATCH /entries/{ns}/{name}
   - arrays: Icechunk;
   - other files: a per-version file list.
 - Reading the change log over HTTP.
-- Editing visibility or extent.
+- Editing extent, or visibility (data in the lake aside: lake-tables.md §5).
 
 ## 8. Tests (hydrowf-registry)
 
