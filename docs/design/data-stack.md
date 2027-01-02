@@ -29,8 +29,8 @@ because the platform needed it. From now on a technology joins only by changing 
 | Maps | TiTiler | hydrowf-deploy |
 | Login | Keycloak (OIDC) | hydrowf-deploy `local/README.md` |
 
-Data is whole files and folders: COG, GeoParquet, Zarr, Parquet, NetCDF, GeoPackage, and anything else as
-`format: other`. Each version is its own copy under its own prefix. There are no tables: `DataSource.tables`
+Data is whole files and folders: COG, GeoParquet, Zarr, Parquet, NetCDF, PMTiles, FlatGeobuf, GeoPackage, CSV,
+and anything else as `format: other`. Each version is its own copy under its own prefix. There are no tables: `DataSource.tables`
 is a shape with no driver behind it (README, `hydrowf_core.drivers`: planned).
 
 ## 4. What may join, and what makes it join
