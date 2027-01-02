@@ -180,10 +180,12 @@ models. Nothing is stored beyond kind, so:
 ```
 <bucket>/
 ├── platform/<id>/<version>/<copy id>/…        platform data (tool-authors)
+├── platform/lake/hydrowf/<name>/…             platform tables (lake-tables.md §2; not yet)
 ├── uploads/<sub>/<upload id>/…                an upload in progress: expires a day or so after it is written
 └── users/<sub>/                               one user's runs and data
     ├── runs/<job>/<step>/<output>/…           job outputs (a .tgz output: …/<output>/<output>.tgz)
-    └── data/<id>/<version>/<copy id>/…        uploaded data, once published
+    ├── data/<id>/<version>/<copy id>/…        uploaded data, once published
+    └── lake/<ns>/<name>/…                     the user's Iceberg tables (lake-tables.md §2; not yet)
 ```
 
 The top level says what lifetime it has and who owns it; the next says what it is. A user's quota sums
@@ -300,7 +302,7 @@ a location can make a run read it.
 | a tool | `tool-authors`, as today |
 | data with a `url` | any signed-in user, as today |
 | data with a `location` under `users/<sub>/` | only the user `<sub>` (tool-authors included: never someone else's prefix) |
-| data with a `location` under `platform/`, or `tables` | `tool-authors` |
+| data with a `location` under `platform/`, or `tables` | `tool-authors` (tables: also users, through hydrowf-ogc, once [lake-tables.md](lake-tables.md) §10 lands) |
 | data with any other `location` | nobody (422) |
 | a pipeline | any signed-in user, as today |
 
@@ -328,7 +330,7 @@ a location can make a run read it.
 ### 6.3 Quota
 
 - Usage is the size of everything under `users/<sub>/` and `uploads/<sub>/` (two listings with the reader
-  keys, summed), cached per
+  keys, summed; tables under `users/<sub>/lake/` too, once they exist: lake-tables.md §6), cached per
   user for a minute. `platform/` has no quota. Deleting data, dismissing a job and publishing an upload drop
   the cached usage; a listing that one of them overtook is never cached.
 - `quota.gb: 50` in the manager config (it needs `downloads`, whose keys list the sizes). At it, new upload
@@ -358,6 +360,8 @@ a location can make a run read it.
   kept outputs are under `runs/`, telling them apart would need Argo per job), `other`, `total`, `quota`.
 
 ### 6.4 Delete and withdraw
+
+Data in the lake adds steps (its generic table, its tag): [lake-tables.md](lake-tables.md) §6.
 
 `DELETE /data/{id}/{version}` (owner). Every decision here reads the registry now with the caller's token,
 never /ogc's snapshot (up to `ttl` old):

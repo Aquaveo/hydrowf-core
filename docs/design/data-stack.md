@@ -27,7 +27,7 @@ because the platform needed it. From now on a technology joins only by changing 
 Data lives in three places ([lake-tables.md](lake-tables.md) §1):
 
 - the registry holds definitions (tools, pipelines, configs, datatypes) and one card per dataset;
-- the lake holds bytes and table versions;
+- the lake holds bytes and, once Lakekeeper is in, table versions;
 - Argo holds runs, for `retention.days`.
 
 | Need | Runs today | Where it is described |
@@ -69,12 +69,13 @@ pointer. What ours must do:
 1. **Pin a version.** A registry version is one snapshot. It must stay readable while the version is live,
    so each version gets an Iceberg tag. Untagged snapshots may expire.
 2. **One writer.** Tools write Parquet files under their job's prefix, as they write outputs today. Only the
-   platform's publish step adds them to the table, commits and tags, as publishing works now.
-3. **Access follows the registry.** Who may read a table is the entry's visibility: owner, groups, public.
-   Bytes are read with short S3 sessions (formats-and-data-inputs.md D.3, D.4). Since people's own engines
-   read tables directly, the catalog enforces it: the visibility is mirrored as grants (lake-tables.md §5).
-4. **Geometry as WKB.** Format version 2, geometry in a `binary` column as WKB, with an EPSG column and a bbox
-   column. PyIceberg 0.12 can't read or write format 3 geometry values (§6).
+   platform's publish step copies their rows into the table, commits and tags (lake-tables.md §3).
+3. **Access follows the registry.** Who may read a table is the entry's visibility: owner or public (`group`
+   counts as `owner` today). Bytes are read with short S3 sessions (formats-and-data-inputs.md D.3, D.4).
+   Since people's own engines read tables directly, the catalog enforces it: the visibility is mirrored as
+   grants (lake-tables.md §5).
+4. **Geometry as WKB.** Format version 2, geometry in a `binary` column as WKB, its EPSG code on the column
+   (core's `Column.crs`), and a bbox column. PyIceberg 0.12 can't read or write format 3 geometry values (§6).
 5. **Cleanup.** Expired snapshots and the files no snapshot uses are deleted, within the quota rules.
 6. **Runs in both places**: on EKS with S3 and STS, and on kind with RustFS.
 
@@ -102,7 +103,8 @@ from the start, for reading:
 2. **The catalog enforces access** (option B, lake-tables.md §5): Lakekeeper asks OpenFGA before it answers,
    and its credentials cover one table's folder, read-only for readers. Writing stays with the publish step.
 3. **Files get the same permissions** through its generic tables (v0.13.0 and later).
-4. One Rust binary and no JVM. Its database, and OpenFGA's, go on the registry's Postgres server.
+4. One Rust binary and no JVM. Its database, and OpenFGA's, go on the registry's Postgres server (on kind,
+   where the registry runs SQLite, a Postgres of their own).
 
 The costs: OpenFGA is a second permission model beside the registry's, kept in step by hydrowf-ogc; table
 cleanup is ours to write; Keycloak groups as roles need Lakekeeper+, so we mirror groups ourselves. A
@@ -157,4 +159,5 @@ Check these again before upgrading any of them.
 
 - The order of phase 4's work: lake-tables.md §10.
 - Arrays (Icechunk) and shared bytes (manifests) get their own notes when their triggers fire.
-- Releases of shared datasets such as the hydrofabric: shared-data.md (phase 1).
+- Releases of shared datasets such as the hydrofabric: shared-data.md, a note still to write
+  (phase 1).
